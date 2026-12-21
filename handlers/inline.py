@@ -3,6 +3,7 @@ from aiogram import Router, Bot, F
 from aiogram.types import InlineQuery, InlineQueryResultArticle, InputRichMessageContent, InputRichMessage, ChosenInlineResult, CallbackQuery
 
 import db.db as db
+import metrics
 import keyboards.keyboards as kb
 from request import get_result
 
@@ -16,6 +17,7 @@ async def inline_search(query: InlineQuery):
     favorites = db.get_favorite_routes(user_id)
 
     if not favorites:
+        metrics.mark(result="empty")
         await query.answer(
             [],
             cache_time=1,
@@ -47,6 +49,8 @@ async def inline_search(query: InlineQuery):
             )
         )
 
+    if not results:
+        metrics.mark(result="empty")
     await query.answer(results, cache_time=1, is_personal=True)
 
 
@@ -77,6 +81,7 @@ async def on_chosen_inline_result(chosen_result: ChosenInlineResult, bot: Bot):
 
     target_fav = db.get_favorite(chosen_result.from_user.id, fav_id)
     if not target_fav:
+        metrics.mark(result="stale")
         await bot.edit_message_text(
             text="❌ Маршрут не найден в базе.",
             inline_message_id=chosen_result.inline_message_id
@@ -88,6 +93,7 @@ async def on_chosen_inline_result(chosen_result: ChosenInlineResult, bot: Bot):
 @router.callback_query(F.data.startswith("inline_ref:"))
 async def on_inline_refresh(call: CallbackQuery, bot: Bot):
     if not call.inline_message_id:
+        metrics.mark(result="stale")
         await call.answer("Это старое сообщение, обновите заново.", show_alert=True)
         return
 
@@ -99,6 +105,7 @@ async def on_inline_refresh(call: CallbackQuery, bot: Bot):
 
     target_fav = db.get_favorite(call.from_user.id, fav_id)
     if not target_fav:
+        metrics.mark(result="stale")
         await call.answer("Маршрут не найден", show_alert=True)
         return
 
@@ -106,6 +113,5 @@ async def on_inline_refresh(call: CallbackQuery, bot: Bot):
 
     try:
         await _edit_inline_timetable(bot, call.inline_message_id, target_fav)
-    except Exception:
-        # Игнорируем ошибку "Message is not modified"
-        pass
+    except Exception as exc:
+        metrics.failure(exc)

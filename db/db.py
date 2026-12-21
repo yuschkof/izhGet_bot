@@ -52,6 +52,24 @@ def create_tables():
             if 'duplicate column' not in str(e).lower():
                 raise
 
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL,
+            action TEXT NOT NULL, source TEXT NOT NULL, version TEXT NOT NULL,
+            new_user INTEGER DEFAULT 0, result TEXT NOT NULL, error TEXT,
+            route INTEGER, origin INTEGER, destination INTEGER, minutes INTEGER,
+            trips INTEGER, duration_ms INTEGER, site_ms INTEGER DEFAULT 0,
+            requests INTEGER DEFAULT 0, cache_hits INTEGER DEFAULT 0, site_error TEXT,
+            delivery TEXT, saved TEXT, choice TEXT
+        )''')
+        cursor.execute('CREATE INDEX IF NOT EXISTS events_time ON events(at)')
+        cursor.execute("DELETE FROM events WHERE at < strftime('%s','now','-90 days')")
+
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS station_names (
+            code INTEGER PRIMARY KEY, name TEXT NOT NULL
+        )''')
+
         # Таблица статистики
         cursor.execute('''
         CREATE TABLE IF NOT EXISTS statistics (
@@ -412,6 +430,25 @@ def cleanup_runs(before_day):
     with connection_db() as conn:
         cursor = conn.cursor()
         cursor.execute('DELETE FROM reminder_runs WHERE day < ?', (before_day,))
+        conn.commit()
+
+
+def remember_stations(stations):
+    # Только справочник ИжГЭТ, без пользовательских названий из избранного.
+    rows = [(int(k), " ".join(v.split())[:60]) for k, v in stations.items()
+            if k.isascii() and k.isdigit() and len(k) <= 9]
+    with connection_db() as conn:
+        conn.executemany("INSERT OR REPLACE INTO station_names VALUES (?, ?)", rows)
+        conn.commit()
+
+
+def save_event(event):
+    # Имена полей задаёт только код metrics и обработчиков.
+    columns = ", ".join(event)
+    placeholders = ", ".join("?" for _ in event)
+    with connection_db() as conn:
+        conn.execute(f"INSERT INTO events ({columns}) VALUES ({placeholders})", tuple(event.values()))
+        conn.execute("DELETE FROM events WHERE at < strftime('%s','now','-90 days')")
         conn.commit()
 
 

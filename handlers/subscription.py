@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 import db.db as db
+import metrics
 import keyboards.keyboards as kb
 import reminders
 from keyboards.keyboards import SubCallback
@@ -38,6 +39,7 @@ async def _show_favorite(call: CallbackQuery, user_id: int, fav_id: int):
     """Загружает и показывает расписание избранного маршрута."""
     target = db.get_favorite(user_id, fav_id)
     if not target:
+        metrics.mark(result="stale")
         await call.message.edit_text("❌ Маршрут не найден.", reply_markup=None)
         return
     _, route, snt, dsnt, timeint, _ = target
@@ -72,6 +74,7 @@ async def _get_setup(call: CallbackQuery, state: FSMContext, *keys):
         return data
     await state.clear()
     await call.answer()
+    metrics.mark(result="stale")
     await call.message.edit_text(STALE_TEXT, reply_markup=None)
     return None
 
@@ -95,6 +98,7 @@ async def on_sub_ask(call: CallbackQuery, callback_data: SubCallback, state: FSM
 
     fav = db.get_favorite(user_id, fav_id)
     if not fav:
+        metrics.mark(result="stale")
         await call.answer("Маршрут не найден", show_alert=True)
         return
 
@@ -127,6 +131,7 @@ async def on_sub_mode(call: CallbackQuery, callback_data: SubCallback, state: FS
     data = await _get_setup(call, state, 'sub_fav_id')
     if data is None:
         return
+    metrics.mark(choice=callback_data.id)
     await state.update_data(sub_mode=callback_data.id)
     await call.message.edit_text(DAYS_TEXT, reply_markup=kb.get_sub_days_kb(data['sub_fav_id']))
     await call.answer()
@@ -140,6 +145,7 @@ async def on_sub_days(call: CallbackQuery, callback_data: SubCallback, state: FS
     data = await _get_setup(call, state, 'sub_fav_id', 'sub_mode')
     if data is None:
         return
+    metrics.mark(choice=callback_data.id)
     await state.update_data(sub_days=callback_data.id)
     if data['sub_mode'] == reminders.MODE_REMIND:
         await call.message.edit_text(LEAD_TEXT, reply_markup=kb.get_sub_lead_kb(data['sub_fav_id']))
@@ -156,6 +162,7 @@ async def on_sub_lead(call: CallbackQuery, callback_data: SubCallback, state: FS
     data = await _get_setup(call, state, 'sub_fav_id', 'sub_mode', 'sub_days')
     if data is None:
         return
+    metrics.mark(choice=callback_data.id)
     await state.update_data(sub_lead=int(callback_data.id))
     await _ask_time(call, state, data['sub_mode'], data['sub_fav_id'])
     await call.answer()
@@ -165,6 +172,7 @@ async def on_sub_lead(call: CallbackQuery, callback_data: SubCallback, state: FS
 async def on_sub_time_input(message: Message, state: FSMContext):
     notify_time = _parse_time(message.text or "")
     if not notify_time:
+        metrics.mark(result="invalid")
         await message.answer(
             "⚠️ Неверный формат. Введите время как <b>ЧЧ:ММ</b>, например: <code>07:30</code>",
             parse_mode="HTML"
@@ -176,18 +184,22 @@ async def on_sub_time_input(message: Message, state: FSMContext):
     fav_id, mode, days = data.get('sub_fav_id'), data.get('sub_mode'), data.get('sub_days')
     lead_min = data.get('sub_lead') if mode == reminders.MODE_REMIND else None
     if not (fav_id and mode and days) or (mode == reminders.MODE_REMIND and not lead_min):
+        metrics.mark(result="stale")
         await message.answer(STALE_TEXT)
         return
 
     user_id = message.from_user.id
     fav = db.get_favorite(user_id, fav_id)
     if not fav:
+        metrics.mark(result="stale")
         await message.answer("❌ Маршрут не найден.")
         return
     _, route, snt, dsnt, timeint, _ = fav
 
     text = reminders.confirmation_text(mode, days, notify_time, lead_min, timeint)
     db.add_subscription(user_id, fav_id, notify_time, mode=mode, days=days, lead_min=lead_min)
+    metrics.transport(route, snt, dsnt, timeint)
+    metrics.mark(saved="subscription", choice=mode)
 
     if mode == reminders.MODE_REMIND:
         # Ловим опечатки вроде 3:00 вместо 8:00, пока пользователь ещё здесь
