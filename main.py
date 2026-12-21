@@ -13,7 +13,7 @@ from aiogram.types import BotCommand, BotCommandScopeDefault
 # Импорт роутеров
 from handlers import common, new_route, favorite_route, admin, inline
 from handlers import subscription
-from middlewares import UserRegisterMiddleware
+from middlewares import UserRegisterMiddleware, log_user_action
 from request import parser
 import db.db as db
 import scheduler
@@ -49,6 +49,9 @@ async def main():
     dp.include_router(favorite_route.router)
     dp.include_router(subscription.router)
     dp.include_router(inline.router)
+
+    for event_type in dp.resolve_used_update_types():
+        dp.observers[event_type].middleware(log_user_action)
 
     # 5. Меню команд
     commands = [

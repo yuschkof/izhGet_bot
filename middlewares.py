@@ -2,6 +2,7 @@ from datetime import datetime
 
 import pytz
 from aiogram import BaseMiddleware
+from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.types import TelegramObject
 import db.db as db
 
@@ -27,4 +28,15 @@ class UserRegisterMiddleware(BaseMiddleware):
                 db.update_new_user_statistics(date_str)
 
             db.track_daily_active(user.id, date_str)
-        return await handler(event, data)
+        result = await handler(event, data)
+        if user and result is UNHANDLED:
+            db.log_action(user.id, 'unhandled_' + event.event_type)
+        return result
+
+
+async def log_user_action(handler, event, data):
+    # После фильтров известно имя обработчика. Текст сообщений и callback_data не сохраняем.
+    user = data.get('event_from_user')
+    if user:
+        db.log_action(user.id, data['handler'].callback.__name__)
+    return await handler(event, data)
