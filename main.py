@@ -12,8 +12,8 @@ from aiogram.types import BotCommand, BotCommandScopeDefault
 
 # Импорт роутеров
 from handlers import common, new_route, favorite_route, admin, inline
-from handlers import subscription
-from middlewares import UserRegisterMiddleware, log_user_action
+from handlers import subscription, stats
+from middlewares import UserRegisterMiddleware, log_user_action, membership, telegram_errors
 from request import parser
 import db.db as db
 import scheduler
@@ -35,6 +35,8 @@ async def main():
     )
 
     dp = Dispatcher()
+    dp.my_chat_member.register(membership)
+    bot.session.middleware(telegram_errors)
 
     # 3. Регистрация Middleware
     dp.update.outer_middleware(UserRegisterMiddleware())
@@ -42,6 +44,7 @@ async def main():
     # 4. Подключение роутеров
     # admin и кнопки внизу — раньше common: иначе текстовый реплай админа и нажатие
     # закреплённой кнопки перехватит заглушка неизвестных сообщений
+    dp.include_router(stats.router)
     dp.include_router(admin.router)
     dp.include_router(favorite_route.pinned_router)
     dp.include_router(common.router)

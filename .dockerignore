@@ -29,6 +29,9 @@ docker-compose.yml
 .dockerignore
 
 # Environment
+.env
+*.db
+*.db-*
 .env.local
 .env.*.local
 

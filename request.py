@@ -7,6 +7,7 @@ import pytz
 from datetime import datetime
 from lxml import etree
 import db.db as db
+import metrics
 import reminders
 from reminders import Departure
 
@@ -142,19 +143,24 @@ class TimetableParser:
         key = (url, tuple(sorted(data.items())))
         cached = self._responses.get(key)
         if cached and cached[0] > self._clock():
+            metrics.site_request(0, cached=True)
             return cached[1]
 
+        started = time.monotonic()
         session = await self._get_session()
         try:
             async with session.post(url, data=data, ssl=False) as response:
                 if response.status != 200:
+                    metrics.site_request(time.monotonic() - started, f"HTTP_{response.status}")
                     logger.warning("ИжГЭТ ответил статусом %s на %s", response.status, url)
                     return None
                 text = await response.text()
         except Exception as e:
+            metrics.site_request(time.monotonic() - started, type(e).__name__)
             logger.warning("Ошибка сети при запросе %s: %r", url, e)
             return None
 
+        metrics.site_request(time.monotonic() - started)
         now = self._clock()
         if len(self._responses) >= CACHE_SWEEP_SIZE:
             self._responses = {k: v for k, v in self._responses.items() if v[0] > now}
@@ -177,6 +183,7 @@ class TimetableParser:
             return _render_timetable(response_text, departures)
 
         except Exception:
+            metrics.mark(result="unavailable", site_error="ParseTimetable")
             logger.exception("Ошибка парсинга расписания")
             return "🚫 Не удалось разобрать ответ сайта ИжГЭТ. Попробуйте позже."
 
@@ -196,6 +203,7 @@ class TimetableParser:
             return None
         banner = (f"Сайт ИжГЭТ не отвечает — показываю расписание, полученное в "
                   f"{fetched_at.strftime('%H:%M')}. Ушедшие рейсы убраны.")
+        metrics.mark(result="fallback", trips=len(upcoming))
         return _render_timetable(response_text, upcoming, banner)
 
     async def get_timetable(self, route: str, stn: str, dstn: str, timeint: str):
@@ -217,8 +225,11 @@ class TimetableParser:
         }
         key = (str(route), str(stn), str(dstn), str(timeint))
 
+        metrics.transport(route, stn, dstn, timeint)
         html = await self._post(self._url, data, TIMETABLE_TTL)
-        if html is not None and parse_departures(html) is not None:
+        departures = parse_departures(html) if html is not None else None
+        metrics.timetable(departures)
+        if departures is not None:
             now = self._now()
             if len(self._last_timetable) >= CACHE_SWEEP_SIZE:
                 # Запасное расписание годится только на сегодня — вчерашнее выбрасываем
@@ -227,6 +238,8 @@ class TimetableParser:
             self._last_timetable[key] = (now, html)
             return self._parse_response_table(html)
 
+        if html is not None:
+            metrics.mark(site_error="ParseTimetable")
         fallback = self._fallback_timetable(key)
         if fallback:
             return fallback
@@ -253,7 +266,10 @@ class TimetableParser:
         text = await self._post(self._url, data, TIMETABLE_TTL)
         if text is None:
             return None
-        return parse_departures(text)
+        departures = parse_departures(text)
+        if departures is None:
+            metrics.mark(site_error="ParseDepartures")
+        return departures
 
     async def _get_station_list(self, page: str, data: dict) -> dict:
         """Список остановок {'id': 'Название'}; при недоступном сайте — последний известный."""
@@ -262,9 +278,15 @@ class TimetableParser:
         html = await self._post(url, data, STATIONS_TTL)
         stations = self._parse_stations_html(html) if html is not None else {}
         if stations:
+            if self._last_stations.get(key) != stations:
+                metrics.remember_stations(stations)
             self._last_stations[key] = stations
             return stations
-        return self._last_stations.get(key, {})
+        if html is not None:
+            metrics.mark(site_error="ParseStations")
+        fallback = self._last_stations.get(key, {})
+        metrics.mark(result="fallback" if fallback else "unavailable")
+        return fallback
 
     async def get_stations(self, route: str, dt: str) -> dict:
         """

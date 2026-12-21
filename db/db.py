@@ -53,13 +53,22 @@ def create_tables():
                 raise
 
         cursor.execute('''
-        CREATE TABLE IF NOT EXISTS user_actions (
-            id INTEGER PRIMARY KEY,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            user_id INTEGER NOT NULL,
-            action TEXT NOT NULL
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL,
+            action TEXT NOT NULL, source TEXT NOT NULL, version TEXT NOT NULL,
+            new_user INTEGER DEFAULT 0, result TEXT NOT NULL, error TEXT,
+            route INTEGER, origin INTEGER, destination INTEGER, minutes INTEGER,
+            trips INTEGER, duration_ms INTEGER, site_ms INTEGER DEFAULT 0,
+            requests INTEGER DEFAULT 0, cache_hits INTEGER DEFAULT 0, site_error TEXT,
+            delivery TEXT, saved TEXT, choice TEXT
         )''')
-        cursor.execute('CREATE INDEX IF NOT EXISTS actions_time ON user_actions(created_at)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS events_time ON events(at)')
+        cursor.execute("DELETE FROM events WHERE at < strftime('%s','now','-90 days')")
+
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS station_names (
+            code INTEGER PRIMARY KEY, name TEXT NOT NULL
+        )''')
 
         # Таблица статистики
         cursor.execute('''
@@ -424,35 +433,23 @@ def cleanup_runs(before_day):
         conn.commit()
 
 
-def log_action(user_id: int, action: str):
-    try:
-        with connection_db() as conn:
-            conn.execute('INSERT INTO user_actions(user_id, action) VALUES (?, ?)', (user_id, action))
-            conn.commit()
-    except sqlite3.Error:
-        logger.exception('Не удалось записать действие пользователя')
-
-
-def get_action_stats():
-    # Соседние шаги одного пользователя с перерывом до 30 минут.
+def remember_stations(stations):
+    # Только справочник ИжГЭТ, без пользовательских названий из избранного.
+    rows = [(int(k), " ".join(v.split())[:60]) for k, v in stations.items()
+            if k.isascii() and k.isdigit() and len(k) <= 9]
     with connection_db() as conn:
-        actions = conn.execute('''
-            SELECT action, COUNT(*), COUNT(DISTINCT user_id)
-            FROM user_actions WHERE created_at >= datetime('now', '-10 days')
-            GROUP BY action ORDER BY COUNT(*) DESC, action LIMIT 10
-        ''').fetchall()
-        transitions = conn.execute('''
-            WITH steps AS (
-                SELECT action, created_at, LEAD(action) OVER w AS next_action,
-                       LEAD(created_at) OVER w AS next_time
-                FROM user_actions WHERE created_at >= datetime('now', '-10 days')
-                WINDOW w AS (PARTITION BY user_id ORDER BY created_at, id)
-            )
-            SELECT action, next_action, COUNT(*) FROM steps
-            WHERE next_time <= datetime(created_at, '+30 minutes')
-            GROUP BY action, next_action ORDER BY COUNT(*) DESC, action, next_action LIMIT 10
-        ''').fetchall()
-    return actions, transitions
+        conn.executemany("INSERT OR REPLACE INTO station_names VALUES (?, ?)", rows)
+        conn.commit()
+
+
+def save_event(event):
+    # Имена полей задаёт только код metrics и обработчиков.
+    columns = ", ".join(event)
+    placeholders = ", ".join("?" for _ in event)
+    with connection_db() as conn:
+        conn.execute(f"INSERT INTO events ({columns}) VALUES ({placeholders})", tuple(event.values()))
+        conn.execute("DELETE FROM events WHERE at < strftime('%s','now','-90 days')")
+        conn.commit()
 
 
 def track_daily_active(user_id: int, date_str: str):

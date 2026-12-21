@@ -9,6 +9,7 @@ from aiogram import Bot
 from aiogram.types import InputRichMessage
 
 import db.db as db
+import metrics
 import keyboards.keyboards as kb
 import reminders
 from request import parser, get_result
@@ -29,20 +30,23 @@ _semaphore = asyncio.Semaphore(CONCURRENCY)
 _planning: set[int] = set()
 
 
-async def _run_limited(items, worker):
+async def _run_limited(items, worker, action):
     """worker(item) для каждого элемента, не больше CONCURRENCY одновременно; ошибки — в лог."""
     async def one(item):
         async with _semaphore:
             try:
-                await worker(item)
+                with metrics.track(item[1], action, "scheduler"):
+                    await worker(item)
             except Exception:
-                logger.exception("Ошибка обработки подписки: %s", item)
+                logger.warning("Ошибка обработки подписки %s", action)
 
     await asyncio.gather(*(one(item) for item in items))
 
 
 async def _send(bot: Bot, user_id: int, html_text: str, markup):
+    metrics.mark(delivery="failed")
     await bot.send_rich_message(chat_id=user_id, rich_message=InputRichMessage(html=html_text), reply_markup=markup)
+    metrics.mark(delivery="sent")
 
 
 async def _send_schedule(bot: Bot, sub):
@@ -62,9 +66,11 @@ async def _plan_reminder(bot: Bot, sub, now: str, today):
     if not fav:
         return
     _, route, snt, dsnt, _, custom_name = fav
+    metrics.transport(route, snt, dsnt)
     day = today.isoformat()
     departures = await parser.get_departures(route, snt, dsnt, today.strftime('%d.%m.%Y'),
                                              notify_time, reminders.PLAN_WINDOW_MIN)
+    metrics.timetable(departures)
     if departures is None:
         # Сайт не ответил — следующая минута попробует снова; к моменту «цель − N» сдаёмся и предупреждаем
         give_up_at = reminders.fire_time(notify_time, lead_min)
@@ -120,21 +126,21 @@ async def process_minute(bot: Bot, moment: datetime, send_due: bool = True):
 
     # Уже наступившие напоминания уходят сразу, не дожидаясь (возможно медленного) планирования
     if send_due:
-        await _run_limited(db.get_due_runs(day, now), lambda r: _send_reminder(bot, r, now))
+        await _run_limited(db.get_due_runs(day, now), lambda r: _send_reminder(bot, r, now), "reminder")
 
     planning_ids = [s[0] for s in remind_subs]
     _planning.update(planning_ids)
     try:
         await asyncio.gather(
-            _run_limited(schedule_subs, lambda s: _send_schedule(bot, s)),
-            _run_limited(remind_subs, lambda s: _plan_reminder(bot, s, now, today)),
+            _run_limited(schedule_subs, lambda s: _send_schedule(bot, s), "schedule"),
+            _run_limited(remind_subs, lambda s: _plan_reminder(bot, s, now, today), "plan"),
         )
     finally:
         _planning.difference_update(planning_ids)
     # После планирования: напоминание, чей момент наступил только сейчас, уходит в ту же минуту
     # (повторная отправка исключена: claim_run)
     if send_due:
-        await _run_limited(db.get_due_runs(day, now), lambda r: _send_reminder(bot, r, now))
+        await _run_limited(db.get_due_runs(day, now), lambda r: _send_reminder(bot, r, now), "reminder")
 
 
 def _missed_minutes(last_minute: datetime, now_minute: datetime) -> list:

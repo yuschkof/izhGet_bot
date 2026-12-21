@@ -5,6 +5,7 @@ from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, default_state
 import db.db as db
+import metrics
 import keyboards.keyboards as kb
 from handlers.admin import ADMIN_ID
 
@@ -65,85 +66,6 @@ async def cmd_donate(message: Message):
         disable_web_page_preview=True
     )
 
-ACTION_NAMES = {
-    "on_pin": "Закрепить", "on_unpin": "Открепить",
-    "on_rename_ask": "Переименовать", "on_new_name_input": "Ввод названия",
-    "on_rename_cancel": "Отмена переименования", "on_favorite_delete": "Удалить маршрут",
-    "on_back_to_favorites": "Назад в избранное", "on_ignore_callback": "Кнопка-заглушка",
-    "on_support_message": "Обращение", "cancel_support": "Отмена обращения",
-    "cancel_support_callback": "Отмена обращения кнопкой",
-    "on_sub_ask": "Подписка", "on_sub_edit": "Изменить подписку",
-    "on_sub_mode": "Режим подписки", "on_sub_days": "Дни подписки",
-    "on_sub_lead": "За сколько напомнить", "on_sub_time_input": "Время подписки",
-    "on_sub_delete": "Удалить подписку", "on_sub_back": "Назад в подписке",
-    "on_chosen_inline_result": "Выбор в чате", "on_inline_refresh": "Обновить в чате",
-    "unhandled_callback_query": "Неизвестная кнопка",
-    "on_time_selected": "Интервал", "on_route_selected": "Маршрут",
-    "on_start_selected": "Откуда", "on_end_selected": "Куда",
-    "on_refresh_schedule": "Обновить", "on_add_favorite": "В избранное",
-    "on_favorite_click": "Из избранного", "on_pinned_button": "Из закреплённых",
-    "on_unknown_message": "Неизвестное сообщение", "cancel_route_flow": "Отмена поиска",
-    "back_to_time": "Назад к интервалу", "back_to_route": "Назад к маршруту",
-    "back_to_station": "Назад к остановке", "inline_search": "Поиск в чате",
-}
-
-
-def action_name(action):
-    if action.startswith("cmd_"):
-        return "/" + action[4:]
-    return ACTION_NAMES.get(action, action)
-
-
-@router.message(Command("stat"))
-async def cmd_stat(message: Message):
-    if message.from_user.id != ADMIN_ID or message.chat.type != "private":
-        return
-    
-    users_count = db.get_users_count()
-    favorites_count = db.get_favorites_count()
-    subscriptions_count = db.get_subscriptions_count()
-    stats_data = db.get_statistics()
-
-    text = "<h1>📊 Статистика бота</h1>"
-    text += f"👥 Пользователей: <b>{users_count}</b><br>"
-    text += f"⭐ Сохранённых маршрутов: <b>{favorites_count}</b><br>"
-    text += f"🔔 Активных подписок: <b>{subscriptions_count}</b><br><br>"
-    
-    text += "<details><summary>📅 <b>Активность за последние 10 дней</b></summary>\n<pre>"
-
-    if not stats_data:
-        text += "Нет данных."
-    else:
-        for row in stats_data[:10]:
-            day, uses = row[0], row[1]
-            unknown = row[2] if len(row) > 2 else 0
-            new_users = row[3] if len(row) > 3 else 0
-            dau = row[4] if len(row) > 4 else 0
-            text += f"• {day}: {uses} запр., {dau} польз."
-            if new_users:
-                text += f", +{new_users} нов."
-            if unknown:
-                text += f", {unknown} неп."
-            text += "\n"
-            
-    text += "</pre></details>"
-
-    actions, transitions = db.get_action_stats()
-    text += "<h3>Действия за 10 суток · топ-10</h3>"
-    if not actions:
-        text += "Пока нет данных."
-    for action, count, users in actions:
-        text += f"{action_name(action)} — действий {count}, чел. {users}<br>"
-    if transitions:
-        text += "<h3>Переходы за 10 суток · топ-10</h3>Пауза до 30 минут<br>"
-        for first, second, count in transitions:
-            text += f"{action_name(first)} → {action_name(second)} — {count}<br>"
-    await message.bot.send_rich_message(
-        chat_id=message.chat.id,
-        rich_message=InputRichMessage(html=text)
-    )
-    
-
 # --- ЛОГИКА ОБРАЩЕНИЯ К АДМИНУ ---
 
 @router.message(Command("support"))
@@ -194,7 +116,7 @@ async def on_support_message(message: Message, state: FSMContext, bot: Bot):
         # 3. Благодарим пользователя
         await message.answer("✅ Ваше сообщение успешно отправлено! Спасибо за обратную связь.")
     except Exception as e:
-        print(f"Ошибка при отправке сообщения админу: {e}")
+        metrics.failure(e)
         await message.answer("🚫 Произошла ошибка при отправке сообщения. Попробуйте позже.")
         
     # Выходим из состояния ожидания

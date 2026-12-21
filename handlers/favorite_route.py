@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 import db.db as db
+import metrics
 import keyboards.keyboards as kb
 from keyboards.keyboards import FavCallback
 from request import get_result
@@ -63,6 +64,7 @@ async def on_pinned_button(message: Message, state: FSMContext, pinned_fav_id: i
     user_id = message.from_user.id
     fav = db.get_favorite(user_id, pinned_fav_id)
     if not fav:
+        metrics.mark(result="stale")
         return
     loading = await message.answer("⏳ Загружаю расписание...")
     await _show_route(message.bot, message.chat.id, loading.message_id, user_id, fav)
@@ -74,6 +76,7 @@ async def cmd_favorites(message: Message, state: FSMContext):
     favorites = db.get_favorite_routes(user_id)
     
     if not favorites:
+        metrics.mark(result="empty")
         await message.answer("У вас пока нет избранных маршрутов. Создайте маршрут через /new и нажмите 'Добавить в избранное'.")
         return
 
@@ -92,6 +95,7 @@ async def on_favorite_click(call: CallbackQuery, callback_data: FavCallback):
     target_fav = db.get_favorite(user_id, fav_id)
 
     if not target_fav:
+        metrics.mark(result="stale")
         await call.answer("Маршрут не найден", show_alert=True)
         return
     
@@ -114,19 +118,23 @@ async def on_pin(call: CallbackQuery, callback_data: FavCallback):
     fav_id = _parse_fav_id(callback_data)
     fav = db.get_favorite(user_id, fav_id) if fav_id is not None else None
     if not fav:
+        metrics.mark(result="stale")
         await call.answer("Маршрут не найден", show_alert=True)
         return
 
     pinned = db.get_pinned_favorites(user_id)
     name = kb.pinned_button_text(fav[1], fav[5])
     if any(p[0] == fav_id for p in pinned):
+        metrics.mark(result="duplicate")
         # Повторное нажатие на старом экране: менять нечего (edit с той же разметкой упал бы)
         await call.answer("Маршрут уже закреплён внизу")
         return
     if len(pinned) >= PIN_LIMIT:
+        metrics.mark(result="limit")
         await call.answer(f"Можно закрепить до {PIN_LIMIT} маршрутов — сначала открепи один.", show_alert=True)
         return
     if name in {kb.pinned_button_text(r, n) for _, r, n in pinned}:
+        metrics.mark(result="duplicate")
         await call.answer(f"Внизу уже есть маршрут «{name}». Переименуй этот, чтобы различать кнопки.", show_alert=True)
         return
 
@@ -146,10 +154,12 @@ async def on_unpin(call: CallbackQuery, callback_data: FavCallback):
     fav_id = _parse_fav_id(callback_data)
     fav = db.get_favorite(user_id, fav_id) if fav_id is not None else None
     if not fav:
+        metrics.mark(result="stale")
         await call.answer("Маршрут не найден", show_alert=True)
         return
 
     if not db.set_pinned(user_id, fav_id, False):
+        metrics.mark(result="duplicate")
         await call.answer("Маршрут уже откреплён")
         return
     await call.answer()
@@ -187,16 +197,19 @@ async def on_new_name_input(message: Message, state: FSMContext):
     new_name = (message.text or "").strip()
 
     if not new_name:
+        metrics.mark(result="invalid")
         await message.answer("⚠️ Пришлите название текстом.")
         return
 
     # Иначе кнопка внизу с таким названием выглядела бы как команда
     if new_name.startswith("/"):
+        metrics.mark(result="invalid")
         await message.answer("⚠️ Название не может начинаться с «/». Попробуйте другое.")
         return
 
     # Ограничим длину имени, чтобы не ломать кнопки
     if len(new_name) > 30:
+        metrics.mark(result="invalid")
         await message.answer("⚠️ Название слишком длинное. Попробуйте короче (до 30 символов).")
         return
 
@@ -205,11 +218,13 @@ async def on_new_name_input(message: Message, state: FSMContext):
     pinned = db.get_pinned_favorites(user_id)
     is_pinned = any(str(p[0]) == str(fav_id) for p in pinned)
     if is_pinned and any(str(p[0]) != str(fav_id) and kb.pinned_button_text(p[1], p[2]) == new_name for p in pinned):
+        metrics.mark(result="duplicate")
         await message.answer("⚠️ Внизу уже есть маршрут с таким названием. Придумайте другое.")
         return
 
     # Сохраняем в БД (только если маршрут принадлежит пользователю)
     if not db.rename_favorite_route(fav_id, user_id, new_name):
+        metrics.mark(result="stale")
         await state.clear()
         await message.answer("❌ Маршрут не найден.")
         return
@@ -253,6 +268,7 @@ async def on_back_to_favorites(call: CallbackQuery):
     favorites = db.get_favorite_routes(user_id)
     
     if not favorites:
+        metrics.mark(result="empty")
         await call.message.edit_text(
             text="У вас пока нет избранных маршрутов. Создайте маршрут через /new и нажмите 'Добавить в избранное'.",
             reply_markup=None

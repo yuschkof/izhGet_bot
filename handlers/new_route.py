@@ -8,6 +8,7 @@ import keyboards.keyboards as kb
 from keyboards.keyboards import TransportCallback, FavCallback
 from request import get_result, parser
 import db.db as db
+import metrics
 
 router = Router()
 
@@ -25,6 +26,7 @@ async def _get_flow_data(call: CallbackQuery, state: FSMContext, *keys):
         return data
     await state.clear()
     await call.answer()
+    metrics.mark(result="stale")
     await call.message.edit_text("⌛ Поиск устарел (бот перезапускался). Начните заново: /new", reply_markup=None)
     return None
 
@@ -70,6 +72,7 @@ async def back_to_station(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(TransportCallback.filter(F.action == "time"))
 async def on_time_selected(call: CallbackQuery, callback_data: TransportCallback, state: FSMContext):
+    metrics.transport(minutes=callback_data.value)
     await state.update_data(timeint=callback_data.value)
     await call.message.edit_text("Выберите маршрут:", reply_markup=kb.get_routes_keyboard())
     await state.set_state(RouteOrder.waiting_for_route)
@@ -77,6 +80,7 @@ async def on_time_selected(call: CallbackQuery, callback_data: TransportCallback
 @router.callback_query(TransportCallback.filter(F.action == "route"))
 async def on_route_selected(call: CallbackQuery, callback_data: TransportCallback, state: FSMContext):
     route = callback_data.value
+    metrics.transport(route)
     await state.update_data(route=route)
     await call.message.edit_text("⏳ Загружаю список остановок...", reply_markup=None)
     current_dt = parser._get_current_datetime()['date']
@@ -96,6 +100,7 @@ async def on_start_selected(call: CallbackQuery, callback_data: TransportCallbac
     if data is None:
         return
     snt = callback_data.value
+    metrics.transport(data["route"], snt)
     await state.update_data(snt=snt)
 
     await call.message.edit_text("⏳ Загружаю конечные остановки...", reply_markup=None)
@@ -142,6 +147,7 @@ async def on_refresh_schedule(call: CallbackQuery, callback_data: FavCallback):
     try:
         route, snt, dsnt, timeint = callback_data.id.split('_')
     except ValueError:
+        metrics.mark(result="invalid")
         await call.answer("Ошибка данных", show_alert=True)
         return
 
@@ -161,6 +167,7 @@ async def on_add_favorite(call: CallbackQuery, callback_data: FavCallback):
     try:
         await call.answer("Сохраняю маршрут...", show_alert=False)
         route, snt, dsnt, timeint = callback_data.id.split('_') 
+        metrics.transport(route, snt, dsnt, timeint)
         user_id = call.from_user.id
         current_dt = parser._get_current_datetime()['date']
         
@@ -178,6 +185,7 @@ async def on_add_favorite(call: CallbackQuery, callback_data: FavCallback):
         fav_id = db.add_favorite_route(user_id, route, snt, dsnt, timeint, custom_name=default_name)
         
         if fav_id is not None:
+            metrics.mark(saved="favorite")
             # Получаем клавиатуру управления по ID
             markup = kb.get_delete_kb(fav_id)
             
@@ -187,8 +195,9 @@ async def on_add_favorite(call: CallbackQuery, callback_data: FavCallback):
             # Всплывающее уведомление об успехе
             await call.answer("✅ Маршрут сохранен!", show_alert=False)
         else:
+            metrics.mark(result="duplicate")
             await call.answer("❌ Этот маршрут уже есть в избранном.", show_alert=True)
             
     except Exception as e:
-        print(f"Ошибка добавления: {e}")
+        metrics.failure(e)
         await call.answer("🚫 Ошибка обработки данных", show_alert=True)
