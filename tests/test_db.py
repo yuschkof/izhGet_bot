@@ -9,6 +9,8 @@ def test_migration_keeps_old_subscriptions(tmp_path, monkeypatch):
     conn.execute("""CREATE TABLE subscriptions (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, fav_id INTEGER,
         notify_time TEXT, is_active INTEGER DEFAULT 1)""")
+    conn.execute("CREATE TABLE favorite_route (id INTEGER PRIMARY KEY, user_id INTEGER)")
+    conn.execute("INSERT INTO favorite_route VALUES (7, 5)")
     conn.execute("INSERT INTO subscriptions (user_id, fav_id, notify_time) VALUES (5, 7, '07:30')")
     conn.commit()
     conn.close()

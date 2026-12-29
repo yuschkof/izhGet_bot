@@ -23,6 +23,7 @@ PAGES = {
 }
 
 ACTION_NAMES = {
+    "paused_alerts": "Настройка паузы",
     "on_pin": "Закрепить", "on_unpin": "Открепить",
     "on_rename_ask": "Переименовать", "on_new_name_input": "Ввод названия",
     "on_rename_cancel": "Отмена переименования", "on_favorite_delete": "Удалить маршрут",
@@ -163,6 +164,7 @@ def retention(today, days):
 
 
 LABELS = {
+    "unchanged": "без изменений", "skipped": "пропуск",
     "ok": "успех", "empty": "пусто", "fallback": "резерв", "unavailable": "нет данных",
     "error": "ошибка", "stale": "устарело", "invalid": "некорректный ввод",
     "unhandled": "без обработчика", "duplicate": "повтор", "limit": "лимит",
@@ -234,14 +236,22 @@ def report(page, days):
                 f"Удалений — {counts['on_favorite_delete']}", "",
                 "Сохранённые маршруты", *top(e["route"] or "Все" for e in actions if e["saved"] == "favorite")]
     if page == "alerts":
-        return [f"Настроено или изменено — {sum(e['saved'] == 'subscription' for e in actions)}",
+        total, active, missing = db.subscription_counts()
+        delivery = Counter(e["delivery"] for e in events if e["source"] == "scheduler")
+        sent, failed = delivery["sent"], delivery["failed"]
+        return [f"Всего подписок — {total} · активных с маршрутом — {active}",
+                f"Без маршрута — {missing} · на паузе с маршрутом — {total - active - missing}",
+                f"Успешность отправок — {percent(sent, sent + failed)} ({sent}/{sent + failed})",
+                f"Пропущено — {delivery['skipped']}",
+                f"Настроено или изменено — {sum(e['saved'] == 'subscription' for e in actions)}",
                 "Выбор режима, дней и минут до выхода",
                 *top(label(e["choice"]) for e in actions if e["choice"] and not e["saved"]),
                 "", "Доставка уведомлений", *top(f"{label(e['action'])} · {label(e['delivery'])}" for e in events if e["delivery"])]
     if page == "activity":
         return activity_report(actions, groups)
     if page == "errors":
-        return [f"Устаревшие кнопки — {sum(e['result'] == 'stale' for e in actions)}",
+        return [f"Обновлений без изменений — {sum(e['result'] == 'unchanged' for e in actions)}",
+                f"Устаревшие кнопки — {sum(e['result'] == 'stale' for e in actions)}",
                 f"Без обработчика — {sum(e['result'] == 'unhandled' for e in actions)}",
                 f"Расписание без рейсов — {sum(e['trips'] == 0 for e in queries)}",
                 f"Запасные ответы — {sum(e['result'] == 'fallback' for e in actions)}",

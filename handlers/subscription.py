@@ -6,6 +6,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 import db.db as db
 import metrics
+from handlers.refresh import edit_if_changed
 import keyboards.keyboards as kb
 import reminders
 from keyboards.keyboards import SubCallback
@@ -75,7 +76,7 @@ async def _get_setup(call: CallbackQuery, state: FSMContext, *keys):
     await state.clear()
     await call.answer()
     metrics.mark(result="stale")
-    await call.message.edit_text(STALE_TEXT, reply_markup=None)
+    await edit_if_changed(call.message.edit_text(STALE_TEXT, reply_markup=None), result="stale")
     return None
 
 
@@ -104,9 +105,10 @@ async def on_sub_ask(call: CallbackQuery, callback_data: SubCallback, state: FSM
 
     existing = db.get_subscription(user_id, fav_id)
     if existing:
-        sub_id, _, _, notify_time, _, mode, days, lead_min = existing
+        sub_id, _, _, notify_time, active, mode, days, lead_min = existing
+        status = "Подписка активна" if active else "Подписка на паузе. Измените настройки для возобновления"
         await call.message.edit_text(
-            f"🔔 <b>Подписка активна</b>\n\n{reminders.summary_text(mode, days, notify_time, lead_min, fav[4])}",
+            f"🔔 <b>{status}</b>\n\n{reminders.summary_text(mode, days, notify_time, lead_min, fav[4])}",
             parse_mode="HTML",
             reply_markup=kb.get_sub_manage_kb(sub_id, fav_id)
         )

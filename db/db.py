@@ -96,12 +96,19 @@ def create_tables():
         )''')
 
         # Режимы подписки (для существующих БД; у старых записей — прежнее поведение)
-        for ddl in ("mode TEXT DEFAULT 'schedule'", "days TEXT DEFAULT 'all'", "lead_min INTEGER"):
+        for ddl in ("mode TEXT DEFAULT 'schedule'", "days TEXT DEFAULT 'all'", "lead_min INTEGER", "pause_reason TEXT"):
             try:
                 cursor.execute(f'ALTER TABLE subscriptions ADD COLUMN {ddl}')
             except sqlite3.OperationalError as e:
                 if 'duplicate column' not in str(e).lower():
                     raise
+
+        # Старые подписки на удалённое или чужое избранное сохраняем для диагностики.
+        cursor.execute("""
+            UPDATE subscriptions SET is_active = 0, pause_reason = 'missing'
+            WHERE NOT EXISTS (SELECT 1 FROM favorite_route f
+                WHERE f.id = subscriptions.fav_id AND f.user_id = subscriptions.user_id)
+        """)
 
         # Запланированные напоминания «когда выходить» — по одному на подписку в день
         cursor.execute('''
@@ -325,7 +332,7 @@ def add_subscription(user_id, fav_id, notify_time, mode='schedule', days='all', 
         existing = cursor.fetchone()
         if existing:
             cursor.execute(
-                'UPDATE subscriptions SET notify_time = ?, mode = ?, days = ?, lead_min = ?, is_active = 1 WHERE id = ?',
+                'UPDATE subscriptions SET notify_time = ?, mode = ?, days = ?, lead_min = ?, is_active = 1, pause_reason = NULL WHERE id = ?',
                 (notify_time, mode, days, lead_min, existing[0])
             )
             cursor.execute("DELETE FROM reminder_runs WHERE sub_id = ?", (existing[0],))
@@ -347,6 +354,27 @@ def get_subscription(user_id, fav_id):
             (user_id, fav_id)
         )
         return cursor.fetchone()
+
+def pause_blocked(user_id):
+    with connection_db() as conn:
+        conn.execute("""UPDATE subscriptions SET is_active = 0, pause_reason = 'blocked'
+                        WHERE user_id = ? AND is_active = 1""", (user_id,))
+        conn.commit()
+
+
+def blocked_subscriptions(user_id, *, resume=False):
+    """Снять паузу можно только для своих маршрутов, которые всё ещё существуют."""
+    condition = """user_id = ? AND is_active = 0 AND pause_reason = 'blocked'
+                   AND EXISTS (SELECT 1 FROM favorite_route f
+                       WHERE f.id = subscriptions.fav_id AND f.user_id = subscriptions.user_id)"""
+    with connection_db() as conn:
+        if not resume:
+            return conn.execute("SELECT COUNT(*) FROM subscriptions WHERE " + condition, (user_id,)).fetchone()[0]
+        changed = conn.execute("UPDATE subscriptions SET is_active = 1, pause_reason = NULL WHERE " + condition,
+                               (user_id,)).rowcount
+        conn.commit()
+        return changed
+
 
 def delete_subscription(sub_id, user_id):
     """Удаляет подписку по ID вместе с её напоминаниями, только если принадлежит user_id."""
@@ -409,7 +437,7 @@ def get_due_runs(day, now):
         cursor.execute(
             "SELECT r.id, r.user_id, r.fire_at, r.dep_time, r.route, r.next_dep, s.fav_id, s.notify_time "
             "FROM reminder_runs r JOIN subscriptions s ON s.id = r.sub_id "
-            "WHERE r.day = ? AND r.status = 'planned' AND r.fire_at <= ?",
+            "WHERE s.is_active = 1 AND s.user_id = r.user_id AND r.day = ? AND r.status = 'planned' AND r.fire_at <= ?",
             (day, now)
         )
         return cursor.fetchall()
@@ -419,11 +447,19 @@ def claim_run(run_id, status) -> bool:
     with connection_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "UPDATE reminder_runs SET status = ? WHERE id = ? AND status = 'planned'",
+            """UPDATE reminder_runs SET status = ? WHERE id = ? AND status = 'planned'
+               AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.id = reminder_runs.sub_id
+                           AND s.user_id = reminder_runs.user_id AND s.is_active = 1)""",
             (status, run_id)
         )
         conn.commit()
         return cursor.rowcount == 1
+
+def finish_run(run_id, status):
+    with connection_db() as conn:
+        conn.execute("UPDATE reminder_runs SET status = ? WHERE id = ? AND status = 'sending'", (status, run_id))
+        conn.commit()
+
 
 def cleanup_runs(before_day):
     """Удаляет планы старше before_day (YYYY-MM-DD)."""
@@ -463,11 +499,18 @@ def track_daily_active(user_id: int, date_str: str):
         conn.commit()
 
 
-def get_subscriptions_count() -> int:
+def subscription_counts():
     with connection_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute('SELECT COUNT(*) FROM subscriptions WHERE is_active = 1')
-        return cursor.fetchone()[0]
+        return conn.execute("""
+            SELECT COUNT(*), COUNT(CASE WHEN s.is_active = 1 AND f.id IS NOT NULL THEN 1 END),
+                   COUNT(CASE WHEN f.id IS NULL THEN 1 END)
+            FROM subscriptions s LEFT JOIN favorite_route f
+            ON f.id = s.fav_id AND f.user_id = s.user_id
+        """).fetchone()
+
+
+def get_subscriptions_count() -> int:
+    return subscription_counts()[1]
 
 
 def get_favorites_count() -> int:

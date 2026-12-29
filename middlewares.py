@@ -60,7 +60,8 @@ async def membership(event):
     if status in ("kicked", "member"):
         action = "blocked" if status == "kicked" else "unblocked"
         with metrics.track(event.chat.id, action, "membership"):
-            pass
+            if status == "kicked":
+                db.pause_blocked(event.chat.id)
 
 
 async def telegram_errors(make_request, bot, method):

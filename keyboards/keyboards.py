@@ -164,6 +164,8 @@ def get_delete_kb(fav_id, sub=None, pinned=False):
     builder.button(text="✏️ Переименовать", callback_data=FavCallback(action='rename_ask', id=str(fav_id)))
     builder.button(text="❌ Удалить", callback_data=FavCallback(action='del', id=str(fav_id)))
     sub_text = reminders.sub_button_text(sub[5], sub[3]) if sub else "🔔 Подписаться"
+    if sub and not sub[4]:
+        sub_text = "⏸ Подписка на паузе"
     builder.button(text=sub_text, callback_data=SubCallback(action='ask', id=str(fav_id)))
     if pinned:
         builder.button(text="📍 Открепить", callback_data=FavCallback(action='unpin', id=str(fav_id)))
