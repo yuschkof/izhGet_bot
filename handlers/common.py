@@ -2,6 +2,7 @@ import html
 from aiogram import Router, Bot, F
 from aiogram.types import Message, CallbackQuery, InputRichMessage
 from aiogram.filters import Command, StateFilter
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup, default_state
 import db.db as db
@@ -35,6 +36,24 @@ async def cmd_start(message: Message):
         rich_message=InputRichMessage(html=text),
         reply_markup=kb.get_pinned_kb(pinned) if pinned else None
     )
+
+    if message.chat.type == "private" and db.blocked_subscriptions(message.from_user.id):
+        buttons = InlineKeyboardBuilder()
+        buttons.button(text="Возобновить", callback_data="alerts_resume")
+        buttons.button(text="Оставить на паузе", callback_data="alerts_keep")
+        await message.answer("🔔 Уведомления на паузе. Возобновить их?", reply_markup=buttons.as_markup())
+
+
+@router.callback_query(F.data.in_({"alerts_resume", "alerts_keep"}), F.message.chat.type == "private")
+async def paused_alerts(call: CallbackQuery):
+    await call.answer()
+    if call.data == "alerts_resume":
+        count = db.blocked_subscriptions(call.from_user.id, resume=True)
+        text = f"Возобновлено подписок — {count}." if count else "Нет подписок для возобновления."
+    else:
+        text = "Настройки уведомлений сохранены без изменений."
+    await call.message.edit_text(text, reply_markup=None)
+
 
 @router.message(Command("help"))
 async def cmd_help(message: Message):

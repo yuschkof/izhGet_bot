@@ -72,6 +72,10 @@ def track(user_id, action, source, new_user=False):
             logging.warning("Не удалось записать событие аналитики")
 
 
+def cache_hit():
+    return bool((_current.get() or {}).get("cache_hits"))
+
+
 def site_request(elapsed, error=None, cached=False):
     event = _current.get()
     if event is None:

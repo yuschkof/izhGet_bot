@@ -9,6 +9,7 @@ from keyboards.keyboards import TransportCallback, FavCallback
 from request import get_result, parser
 import db.db as db
 import metrics
+from handlers.refresh import edit_if_changed, refresh
 
 router = Router()
 
@@ -27,7 +28,9 @@ async def _get_flow_data(call: CallbackQuery, state: FSMContext, *keys):
     await state.clear()
     await call.answer()
     metrics.mark(result="stale")
-    await call.message.edit_text("⌛ Поиск устарел (бот перезапускался). Начните заново: /new", reply_markup=None)
+    await edit_if_changed(call.message.edit_text(
+        "⌛ Поиск устарел (бот перезапускался). Начните заново: /new", reply_markup=None
+    ), result="stale")
     return None
 
 @router.message(Command("new"))
@@ -151,15 +154,7 @@ async def on_refresh_schedule(call: CallbackQuery, callback_data: FavCallback):
         await call.answer("Ошибка данных", show_alert=True)
         return
 
-    await call.answer("Обновляю...")
-    text_result = await get_result(timeint=timeint, snt=snt, dsnt=dsnt, route=route)
-    markup = kb.get_after_result_kb(route, snt, dsnt, timeint)
-    await call.message.bot.edit_message_text(
-        chat_id=call.message.chat.id,
-        message_id=call.message.message_id,
-        rich_message=InputRichMessage(html=text_result),
-        reply_markup=markup
-    )
+    await refresh(call, route, snt, dsnt, timeint, kb.get_after_result_kb(route, snt, dsnt, timeint))
 
 
 @router.callback_query(FavCallback.filter(F.action == "add"))

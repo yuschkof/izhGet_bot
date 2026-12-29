@@ -206,7 +206,7 @@ class TimetableParser:
         metrics.mark(result="fallback", trips=len(upcoming))
         return _render_timetable(response_text, upcoming, banner)
 
-    async def get_timetable(self, route: str, stn: str, dstn: str, timeint: str):
+    async def get_timetable(self, route: str, stn: str, dstn: str, timeint: str, *, keep_previous=False):
         current_dt = self._get_current_datetime()
 
         try:
@@ -240,6 +240,8 @@ class TimetableParser:
 
         if html is not None:
             metrics.mark(site_error="ParseTimetable")
+        if keep_previous:
+            return None
         fallback = self._fallback_timetable(key)
         if fallback:
             return fallback

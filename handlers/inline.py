@@ -4,6 +4,7 @@ from aiogram.types import InlineQuery, InlineQueryResultArticle, InputRichMessag
 
 import db.db as db
 import metrics
+from handlers.refresh import refresh
 import keyboards.keyboards as kb
 from request import get_result
 
@@ -109,9 +110,5 @@ async def on_inline_refresh(call: CallbackQuery, bot: Bot):
         await call.answer("Маршрут не найден", show_alert=True)
         return
 
-    await call.answer("Обновляю расписание...")
-
-    try:
-        await _edit_inline_timetable(bot, call.inline_message_id, target_fav)
-    except Exception as exc:
-        metrics.failure(exc)
+    _, route, snt, dsnt, timeint, _ = target_fav
+    await refresh(call, route, snt, dsnt, timeint, kb.get_inline_result_kb(fav_id))

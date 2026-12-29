@@ -246,7 +246,7 @@ async def test_send_failure_is_not_retried(remind, site, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(scheduler, "_send", failing_send)
         await scheduler.process_minute(bot, at(7, 57))
-    assert db.get_run(sub_id, today_iso())[1] == "sent"
+    assert db.get_run(sub_id, today_iso())[1] == "failed"
 
     await scheduler.process_minute(bot, at(7, 58))
     assert sent(calls) == []
