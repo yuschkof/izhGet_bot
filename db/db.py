@@ -70,6 +70,14 @@ def create_tables():
             code INTEGER PRIMARY KEY, name TEXT NOT NULL
         )''')
 
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS recent_routes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL, route TEXT NOT NULL,
+            snt TEXT NOT NULL, dsnt TEXT NOT NULL, timeint TEXT NOT NULL,
+            UNIQUE(user_id, route, snt, dsnt)
+        )""")
+
         # Таблица статистики
         cursor.execute('''
         CREATE TABLE IF NOT EXISTS statistics (
@@ -466,6 +474,39 @@ def cleanup_runs(before_day):
     with connection_db() as conn:
         cursor = conn.cursor()
         cursor.execute('DELETE FROM reminder_runs WHERE day < ?', (before_day,))
+        conn.commit()
+
+
+def remember_route(user_id, route, snt, dsnt, timeint):
+    # При повторе REPLACE выдаёт новый id, поэтому маршрут поднимается наверх.
+    with connection_db() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO recent_routes(user_id, route, snt, dsnt, timeint)
+            VALUES (?, ?, ?, ?, ?)
+        """, (user_id, route, snt, dsnt, timeint))
+        conn.execute("""
+            DELETE FROM recent_routes WHERE user_id = ? AND id NOT IN (
+                SELECT id FROM recent_routes WHERE user_id = ? ORDER BY id DESC LIMIT 3
+            )
+        """, (user_id, user_id))
+        conn.commit()
+
+
+def recent_routes(user_id):
+    with connection_db() as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute("""
+            SELECT r.*, COALESCE(a.name, r.snt) AS origin, COALESCE(b.name, r.dsnt) AS destination
+            FROM recent_routes r
+            LEFT JOIN station_names a ON a.code = r.snt
+            LEFT JOIN station_names b ON b.code = r.dsnt
+            WHERE r.user_id = ? ORDER BY r.id DESC
+        """, (user_id,)).fetchall()
+
+
+def clear_recent(user_id):
+    with connection_db() as conn:
+        conn.execute("DELETE FROM recent_routes WHERE user_id = ?", (user_id,))
         conn.commit()
 
 

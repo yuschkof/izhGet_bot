@@ -59,7 +59,7 @@ def track(user_id, action, source, new_user=False):
     token = _current.set(event)
     start = time.monotonic()
     try:
-        yield
+        yield event
     except Exception as exc:
         failure(exc)
         raise
