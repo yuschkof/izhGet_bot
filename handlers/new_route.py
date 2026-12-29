@@ -1,3 +1,5 @@
+import re
+
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InputRichMessage
 from aiogram.filters import Command
@@ -33,10 +35,19 @@ async def _get_flow_data(call: CallbackQuery, state: FSMContext, *keys):
     ), result="stale")
     return None
 
+def _start_screen(chat, user_id):
+    recent = db.recent_routes(user_id) if chat.type == "private" else []
+    text = "Показать рейсы в ближайшие?"
+    if recent:
+        text = "Выберите недавний маршрут или интервал для нового поиска."
+    return text, kb.get_time_keyboard(recent)
+
+
 @router.message(Command("new"))
 async def cmd_new(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("Показать рейсы в ближайшие?", reply_markup=kb.get_time_keyboard())
+    text, markup = _start_screen(message.chat, message.from_user.id)
+    await message.answer(text, reply_markup=markup)
     await state.set_state(RouteOrder.waiting_for_time)
 
 @router.callback_query(F.data == "route_cancel")
@@ -48,8 +59,28 @@ async def cancel_route_flow(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "route_back_time")
 async def back_to_time(call: CallbackQuery, state: FSMContext):
-    await call.message.edit_text("Показать рейсы в ближайшие?", reply_markup=kb.get_time_keyboard())
+    text, markup = _start_screen(call.message.chat, call.from_user.id)
+    await edit_if_changed(call.message.edit_text(text, reply_markup=markup))
     await state.set_state(RouteOrder.waiting_for_time)
+
+@router.callback_query(F.data == "clear_recent", F.message.chat.type == "private")
+async def clear_recent(call: CallbackQuery, state: FSMContext):
+    db.clear_recent(call.from_user.id)
+    await call.answer("Недавние маршруты удалены")
+    await back_to_time(call, state)
+
+
+@router.callback_query(FavCallback.filter(F.action == "recent"), F.message.chat.type == "private")
+async def on_recent(call: CallbackQuery, callback_data: FavCallback, state: FSMContext):
+    for r in db.recent_routes(call.from_user.id):
+        if str(r["id"]) == callback_data.id:
+            await state.clear()
+            await _show_trip(call, r["route"], r["snt"], r["dsnt"], r["timeint"])
+            return
+    metrics.mark(result="stale")
+    await call.answer("Список изменился. Выберите маршрут ещё раз.")
+    await back_to_time(call, state)
+
 
 @router.callback_query(F.data == "route_back_route")
 async def back_to_route(call: CallbackQuery, state: FSMContext):
@@ -145,16 +176,68 @@ async def on_end_selected(call: CallbackQuery, callback_data: TransportCallback,
     )
     await state.clear()
 
+async def _show_trip(call, route, snt, dsnt, timeint):
+    markup = kb.get_after_result_kb(route, snt, dsnt, timeint)
+    await refresh(call, route, snt, dsnt, timeint, markup)
+
+
+async def _trip(call, data):
+    # У избранного в кнопке только id. Проверяем, что маршрут принадлежит пользователю.
+    if data.isdecimal():
+        fav = db.get_favorite(call.from_user.id, data)
+        if fav:
+            return fav[1:5]
+    elif re.fullmatch(r"[0-9]{1,9}(_[0-9]{1,9}){3}", data):
+        route, snt, dsnt, minutes = data.split("_")
+        if minutes in kb.INTERVALS:
+            return route, snt, dsnt, minutes
+    metrics.mark(result="stale")
+    await call.answer("Маршрут не найден. Начните заново через /new", show_alert=True)
+
+
 @router.callback_query(FavCallback.filter(F.action == "refresh"))
 async def on_refresh_schedule(call: CallbackQuery, callback_data: FavCallback):
-    try:
-        route, snt, dsnt, timeint = callback_data.id.split('_')
-    except ValueError:
-        metrics.mark(result="invalid")
-        await call.answer("Ошибка данных", show_alert=True)
-        return
+    trip = await _trip(call, callback_data.id)
+    if trip:
+        await _show_trip(call, *trip)
 
-    await refresh(call, route, snt, dsnt, timeint, kb.get_after_result_kb(route, snt, dsnt, timeint))
+
+@router.callback_query(FavCallback.filter(F.action == "reverse"))
+async def on_reverse(call: CallbackQuery, callback_data: FavCallback):
+    trip = await _trip(call, callback_data.id)
+    if trip:
+        route, snt, dsnt, minutes = trip
+        await _show_trip(call, route, dsnt, snt, minutes)
+
+
+@router.callback_query(FavCallback.filter(F.action == "interval"))
+async def on_interval(call: CallbackQuery, callback_data: FavCallback):
+    trip = await _trip(call, callback_data.id)
+    if trip:
+        await call.answer()
+        markup = kb.get_interval_kb(*trip, back_id=callback_data.id)
+        await edit_if_changed(call.message.edit_reply_markup(reply_markup=markup))
+
+
+@router.callback_query(FavCallback.filter(F.action == "change"))
+async def on_change_interval(call: CallbackQuery, callback_data: FavCallback):
+    trip = await _trip(call, callback_data.id)
+    if trip:
+        await _show_trip(call, *trip)
+
+
+@router.callback_query(FavCallback.filter(F.action == "restore"))
+async def on_restore(call: CallbackQuery, callback_data: FavCallback):
+    trip = await _trip(call, callback_data.id)
+    if not trip:
+        return
+    await call.answer()
+    if callback_data.id.isdecimal():
+        user_id, fav_id = call.from_user.id, callback_data.id
+        markup = kb.get_delete_kb(fav_id, db.get_subscription(user_id, fav_id), db.is_pinned(user_id, fav_id))
+    else:
+        markup = kb.get_after_result_kb(*trip)
+    await edit_if_changed(call.message.edit_reply_markup(reply_markup=markup))
 
 
 @router.callback_query(FavCallback.filter(F.action == "add"))

@@ -1,3 +1,5 @@
+import logging
+import sqlite3
 from datetime import datetime
 
 import pytz
@@ -47,10 +49,21 @@ async def log_user_action(handler, event, data):
     source = {
         "on_pinned_button": "pinned", "on_favorite_click": "favorites",
         "on_end_selected": "search", "on_refresh_schedule": "refresh",
+        "on_recent": "recent", "on_reverse": "reverse", "on_change_interval": "interval",
         "on_inline_refresh": "inline", "on_chosen_inline_result": "inline",
     }.get(action, data["event_update"].event_type)
-    with metrics.track(user.id, action, source, data.get("new_user", False)):
-        return await handler(event, data)
+    with metrics.track(user.id, action, source, data.get("new_user", False)) as stats:
+        result = await handler(event, data)
+        # После успешного показа в личке. Количество рейсов уже известно из парсера.
+        chat = data.get("event_chat")
+        if (chat and chat.type == "private" and stats.get("trips") and stats["result"] == "ok"
+                and all(k in stats for k in ("route", "origin", "destination", "minutes"))
+                and source in ("search", "favorites", "pinned", "refresh", "recent", "reverse", "interval")):
+            try:
+                db.remember_route(user.id, stats["route"], stats["origin"], stats["destination"], stats["minutes"])
+            except sqlite3.Error:
+                logging.warning("Не удалось сохранить недавний маршрут")
+        return result
 
 
 async def membership(event):

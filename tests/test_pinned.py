@@ -1,4 +1,6 @@
 """Закрепление избранного маршрута внизу чата (постоянная reply-клавиатура)."""
+from unittest.mock import AsyncMock
+
 import pytest
 from aiogram import Dispatcher
 from aiogram.types import ReplyKeyboardMarkup, ReplyKeyboardRemove
@@ -6,6 +8,8 @@ from aiogram.types import ReplyKeyboardMarkup, ReplyKeyboardRemove
 import db.db as db
 from handlers import common, favorite_route, new_route, subscription
 from keyboards.keyboards import FavCallback
+from middlewares import log_user_action
+from request import parser
 from tests.helpers import make_bot, callback_update, text_update, button_texts
 
 
@@ -18,6 +22,7 @@ def dp():
     dispatcher.include_router(common.router)
     dispatcher.include_router(new_route.router)
     dispatcher.include_router(favorite_route.router)
+    dispatcher.callback_query.middleware(log_user_action)
     return dispatcher
 
 
@@ -258,3 +263,71 @@ async def test_pinned_button_ends_support_flow(dp, tmp_db):
 
     assert [c for c in calls if c.method == "EditMessageText"][-1].text == "<b>TT 3</b>"
     assert not [c for c in calls if c.method == "CopyMessage"]
+
+
+async def test_recent_reverse_and_interval(dp, tmp_db, fixture_html, monkeypatch):
+    user = 310
+    bot, calls = make_bot()
+    post = AsyncMock(return_value=fixture_html("timetable_trips.html"))
+    monkeypatch.setattr(parser, "_post", post)
+    db.remember_stations({"1900": "Вуз", "900": "Линия"})
+    for route in range(4):
+        db.remember_route(user, route, 1900, 900, 30)
+    db.remember_route(user, 1, 1900, 900, 60)
+    await dp.feed_update(bot, text_update(user, "/new"))
+    buttons = calls[-1].markup.inline_keyboard
+    assert [row[0].text for row in buttons[:3]] == [f"🕘 №{n} · Вуз → Линия" for n in (1, 3, 2)]
+    recent = buttons[0][0].callback_data
+    await dp.feed_update(bot, callback_update(311, recent))
+    post.assert_not_called()
+    await dp.feed_update(bot, callback_update(user, recent))
+    assert post.call_args.args[1]["timeint"] == "60"
+    await dp.feed_update(bot, callback_update(user, "fav:reverse:1_1900_900_60"))
+    data = post.call_args.args[1]
+    assert (data["route"], data["stn"], data["dstn"], data["timeint"]) == ("1", "900", "1900", "60")
+    await dp.feed_update(bot, callback_update(user, "fav:interval:1_900_1900_60"))
+    assert "✓ 60 мин." in button_texts(calls[-1].markup)
+    await dp.feed_update(bot, callback_update(user, "fav:change:1_900_1900_90"))
+    assert post.call_args.args[1]["timeint"] == "90"
+    assert [(r["snt"], r["timeint"]) for r in db.recent_routes(user)] == [
+        ("900", "90"), ("1900", "60"), ("1900", "30")]
+    await dp.feed_update(bot, callback_update(user, "clear_recent"))
+    assert not db.recent_routes(user)
+    assert len(button_texts(calls[-1].markup)) == 7
+
+
+async def test_favorite_interval_back_and_empty_reverse(dp, tmp_db, fixture_html, monkeypatch):
+    user = 312
+    fav = db.add_favorite_route(user, "0", "1900", "900", "30", "Дом")
+    db.add_subscription(user, fav, "07:00")
+    db.set_pinned(user, fav, True)
+    post = AsyncMock(return_value=fixture_html("timetable_no_trips.html"))
+    monkeypatch.setattr(parser, "_post", post)
+    bot, calls = make_bot()
+    for action in ("interval", "restore"):
+        await dp.feed_update(bot, callback_update(user, f"fav:{action}:{fav}"))
+    assert "📍 Открепить" in button_texts(calls[-1].markup)
+    post.assert_not_called()
+    await dp.feed_update(bot, callback_update(user, f"fav:reverse:{fav}"))
+    assert "Нет рейсов" in calls[-2].text
+    assert calls[-2].markup.inline_keyboard[0][1].callback_data == "fav:reverse:0_900_1900_30"
+    assert not db.recent_routes(user)
+    assert db.get_favorite(user, fav)[1:5] == ("0", "1900", "900", "30")
+    assert db.get_subscription(user, fav)[3:5] == ("07:00", 1)
+
+
+async def test_group_does_not_read_or_update_history(dp, tmp_db, fixture_html, monkeypatch):
+    user = 313
+    db.remember_route(user, 1, 1900, 900, 30)
+    bot, calls = make_bot()
+    monkeypatch.setattr(parser, "_post", AsyncMock(return_value=fixture_html("timetable_trips.html")))
+    group = {"id": -100, "type": "group"}
+    update = text_update(user, "/new").model_dump()
+    update["message"]["chat"] = group
+    await dp.feed_raw_update(bot, update)
+    assert len(button_texts(calls[-1].markup)) == 7
+    update = callback_update(user, "fav:reverse:1_1900_900_30").model_dump()
+    update["callback_query"]["message"]["chat"] = group
+    await dp.feed_raw_update(bot, update)
+    assert calls[-2].method == "EditMessageText"
+    assert [r["snt"] for r in db.recent_routes(user)] == ["1900"]

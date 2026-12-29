@@ -61,18 +61,23 @@ def get_dynamic_stations_kb(stations_dict: dict, action: str):
     return builder.as_markup()
 
 
-def get_time_keyboard():
+INTERVALS = {"30": "30 мин.", "60": "60 мин.", "90": "90 мин.",
+             "360": "6 час.", "720": "12 час.", "1440": "24 час."}
+
+
+def get_time_keyboard(recent=()):
     builder = InlineKeyboardBuilder()
-    
-    builder.button(text='30 мин.', callback_data=TransportCallback(action='time', value='30'))
-    builder.button(text='60 мин.', callback_data=TransportCallback(action='time', value='60'))
-    builder.button(text='90 мин.', callback_data=TransportCallback(action='time', value='90'))
-
-    builder.button(text='6 час.', callback_data=TransportCallback(action='time', value='360'))
-    builder.button(text='12 час.', callback_data=TransportCallback(action='time', value='720'))
-    builder.button(text='24 час.', callback_data=TransportCallback(action='time', value='1440'))
-
-    builder.adjust(3)
+    for r in recent:
+        number = "Все" if r["route"] == "0" else "№" + r["route"]
+        text = f"🕘 {number} · {r['origin'][:23]} → {r['destination'][:23]}"
+        builder.button(text=text, callback_data=FavCallback(action="recent", id=str(r["id"])))
+    if recent:
+        builder.button(text="Очистить недавние", callback_data="clear_recent")
+    times = InlineKeyboardBuilder()
+    for minutes, label in INTERVALS.items():
+        times.button(text=label, callback_data=TransportCallback(action="time", value=minutes))
+    builder.adjust(1)
+    builder.attach(times.adjust(3))
     builder.row(InlineKeyboardButton(text="❌ Отмена", callback_data="route_cancel"))
     return builder.as_markup()
 
@@ -138,29 +143,35 @@ def get_inline_result_kb(fav_id):
     return builder.as_markup()
 
 
-def get_after_result_kb(route, snt, dsnt, timeint, is_favorite=False):
-    """Кнопка под расписанием"""
+def get_interval_kb(route, snt, dsnt, current, back_id):
     builder = InlineKeyboardBuilder()
+    for minutes, label in INTERVALS.items():
+        data = make_fav_add_data(route, snt, dsnt, minutes)
+        builder.button(text=("✓ " if minutes == current else "") + label,
+                       callback_data=FavCallback(action="change", id=data))
+    builder.button(text="🔙 Назад", callback_data=FavCallback(action="restore", id=back_id))
+    builder.adjust(3, 3, 1)
+    return builder.as_markup()
 
-    if not is_favorite:
-        data_str = make_fav_add_data(route, snt, dsnt, timeint)
-        builder.button(text="❤️ Добавить в избранное", callback_data=FavCallback(action='add', id=data_str))
 
-    data_str = make_fav_add_data(route, snt, dsnt, timeint)
-    builder.button(text="🔄 Обновить", callback_data=FavCallback(action='refresh', id=data_str))
+def get_after_result_kb(route, snt, dsnt, timeint):
+    builder = InlineKeyboardBuilder()
+    data = make_fav_add_data(route, snt, dsnt, timeint)
+    builder.button(text="🔄 Обновить", callback_data=FavCallback(action="refresh", id=data))
+    builder.button(text="↔️ Обратно", callback_data=FavCallback(action="reverse", id=data))
+    builder.button(text=f"🕐 Интервал · {INTERVALS.get(timeint, timeint)}",
+                   callback_data=FavCallback(action="interval", id=data))
+    builder.button(text="❤️ Добавить в избранное", callback_data=FavCallback(action="add", id=data))
     builder.button(text="💖 Поддержать автора", url=DONATE_URL)
-
-    if not is_favorite:
-        builder.adjust(2, 1)
-    else:
-        builder.adjust(1, 1)
-
+    builder.adjust(2, 1)
     return builder.as_markup()
 
 
 def get_delete_kb(fav_id, sub=None, pinned=False):
     """sub — строка из db.get_subscription (или None, если подписки нет)."""
     builder = InlineKeyboardBuilder()
+    builder.button(text="↔️ Обратно", callback_data=FavCallback(action="reverse", id=str(fav_id)))
+    builder.button(text="🕐 Интервал", callback_data=FavCallback(action="interval", id=str(fav_id)))
     builder.button(text="✏️ Переименовать", callback_data=FavCallback(action='rename_ask', id=str(fav_id)))
     builder.button(text="❌ Удалить", callback_data=FavCallback(action='del', id=str(fav_id)))
     sub_text = reminders.sub_button_text(sub[5], sub[3]) if sub else "🔔 Подписаться"
@@ -173,7 +184,7 @@ def get_delete_kb(fav_id, sub=None, pinned=False):
         builder.button(text="📌 Закрепить внизу", callback_data=FavCallback(action='pin', id=str(fav_id)))
     builder.button(text="💖 Поддержать автора", url=DONATE_URL)
     builder.button(text="🔙 Назад к списку", callback_data="back_to_favorites")
-    builder.adjust(2, 1, 1, 1, 1)
+    builder.adjust(2, 2, 1)
     return builder.as_markup()
 
 
