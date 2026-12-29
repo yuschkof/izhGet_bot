@@ -4,7 +4,8 @@ import io
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
-from statistics import mean
+from itertools import groupby
+from statistics import mean, median
 import pytz
 
 import db.db as db
@@ -15,6 +16,9 @@ PAGES = {
     "paths": "🔀 Пути", "routes": "🚋 Маршруты", "stops": "🚏 Остановки",
     "favorites": "⭐ Избранное", "alerts": "🔔 Уведомления", "activity": "🕐 Активность",
     "retention": "🔄 Возвраты", "errors": "⚠️ Ошибки", "speed": "⚡ Скорость",
+    "compare": "📊 Сравнение", "chart": "📈 Часы и дни",
+    "search": "🔎 Поиск", "setup": "🔔 Настройка",
+    "features": "🧩 Функции", "versions": "🆚 Версии",
     "days": "📅 По дням", "csv": "📥 CSV",
 }
 
@@ -175,8 +179,11 @@ def label(value):
 
 
 def report(page, days):
-    today = datetime.now(TZ).date()
+    now = datetime.now(TZ)
+    today = now.date()
     start = today - timedelta(days=days - 1)
+    if page == "compare":
+        return period_report(start, days, now)
     if page == "retention":
         return retention(today, days)
     if page == "days":
@@ -190,6 +197,16 @@ def report(page, days):
     if page == "csv":
         return export(events)
     actions = [e for e in events if e["session"]]
+    if page == "chart":
+        return activity_chart(actions)
+    if page == "search":
+        return search_report(actions, groups)
+    if page == "setup":
+        return subscription_funnel(groups)
+    if page == "versions":
+        return version_report(actions)
+    if page == "features":
+        return feature_report(actions)
     counts = Counter(e["action"] for e in actions)
     if page == "home":
         return home_report(actions, groups, start, today, counts)
@@ -299,3 +316,176 @@ def home_report(actions, groups, start, today, counts):
             "", "Частые действия · раз / человек"] + [
                 f"{action_name(a)} — {n} / {len({e['actor'] for e in actions if e['action'] == a})}"
                 for a, n in counts.most_common(10)]
+
+
+def first_results(groups):
+    """Один результат на сессию. Время включает обработку последнего действия."""
+    for group in groups:
+        for step, event in enumerate(group, 1):
+            if shown(event):
+                elapsed = event["at"] - group[0]["at"] + (event["duration_ms"] or 0) / 1000
+                yield group[0]["action"], step, elapsed, event["actor"]
+                break
+
+
+def overview(actions, groups):
+    results = list(first_results(groups))
+    people = {e["actor"] for e in actions}
+    fast = {actor for _, step, _, actor in results if step <= 2}
+    latency = f"{median(r[2] for r in results):.1f} с" if results else "—"
+    return [
+        ("Активные", len(people)), ("Сессии", len(groups)),
+        ("Сессии с рейсами", percent(len(results), len(groups))),
+        ("Медиана до рейсов", latency),
+        ("За 1–2 шага · люди", percent(len(fast), len(people))),
+        ("Ошибки на действие", percent(sum(e["result"] == "error" for e in actions), len(actions))),
+    ]
+
+
+def summarize(events):
+    groups = sessions(events)
+    return overview([e for e in events if e["session"]], groups)
+
+
+def compare(before, after):
+    return [f"{name} — {old} → {new}" for (name, old), (_, new) in zip(before, after)]
+
+
+def period_summary(start, end):
+    # Для 30-дневного сравнения не держим в памяти два полных журнала.
+    with db.connection_db() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""
+            SELECT id, at, actor, action, source, result, trips, duration_ms FROM events
+            WHERE at >= ? AND at < ? ORDER BY at, id
+        """, (midnight(start), end))
+        events = [dict(row) for row in rows]
+    return summarize(events)
+
+
+def period_report(start, days, now):
+    # У предыдущего периода последний день обрезаем в то же местное время.
+    delta = timedelta(days=days)
+    previous = start - delta
+    cutoff = (now - delta).timestamp()
+    with db.connection_db() as conn:
+        first = conn.execute("SELECT MIN(at) FROM events").fetchone()[0]
+    lines = [f"{previous:%d.%m}–{(start - timedelta(days=1)):%d.%m} → {start:%d.%m}–{now:%d.%m}",
+             f"Оба периода до {now:%H:%M} последнего дня"]
+    if first is None or first >= cutoff:
+        return lines + ["Нет данных за прошлый период"]
+    if first > midnight(previous):
+        lines.append("⚠️ История за прошлый период неполная")
+    return lines + compare(period_summary(previous, cutoff), period_summary(start, now.timestamp()))
+
+
+def version_report(actions):
+    # Сравниваем два соседних запуска разных версий, в том числе при откате.
+    runs = [list(run) for _, run in groupby(actions, key=lambda e: e["version"])]
+    if len(runs) < 2:
+        return ["Для сравнения нужны две версии в выбранном периоде"]
+    old, new = runs[-2:]
+    lines = ["Последняя смена версии · до → после"]
+    for run in (old, new):
+        start = datetime.fromtimestamp(run[0]["at"], TZ)
+        end = datetime.fromtimestamp(run[-1]["at"], TZ)
+        lines.append(f"{run[0]['version']} · {start:%d.%m %H:%M}–{end:%d.%m %H:%M}")
+    known = {e["action"] for e in old}
+    return lines + compare(summarize(old), summarize(new)) + ["", "Действия, встреченные только после обновления",
+        *feature_report([e for e in new if e["action"] not in known])]
+
+
+def feature_report(actions):
+    people = defaultdict(set)
+    counts = Counter()
+    for e in actions:
+        people[e["action"]].add(e["actor"])
+        counts[e["action"]] += 1
+    if not actions:
+        return ["Нет данных"]
+    return ["Действие · раз / человек"] + [
+        f"{action_name(key)[:42]} — {count} / {len(people[key])}" for key, count in counts.most_common(50)
+    ]
+
+
+def search_report(actions, groups):
+    seen = set()
+    repeats = Counter()
+    for e in actions:
+        if e["source"] != "search" or not shown(e):
+            continue
+        key = (e["actor"], e["route"], e["origin"], e["destination"])
+        if None in key:
+            continue
+        if key in seen:
+            repeats[e["actor"]] += 1
+        seen.add(key)
+    lines = [f"Повторных ручных поисков с рейсами — {sum(repeats.values())}",
+             f"Повторяли поиск — {len(repeats)} чел.", "Тот же маршрут и остановки, любой интервал",
+             "", "От начала сессии", *[f"{name} — {value}" for name, value in overview(actions, groups)],
+             "", "Первый шаг · медиана до рейсов / сессий с рейсами"]
+    times = defaultdict(list)
+    for action, _, delay, _ in first_results(groups):
+        times[action].append(delay)
+    return lines + [f"{action_name(key)} — {median(values):.1f} с / {len(values)}"
+                    for key, values in sorted(times.items(), key=lambda pair: -len(pair[1]))[:10]]
+
+
+def activity_chart(actions):
+    hours, weekdays = Counter(), Counter()
+    responses = defaultdict(Counter)
+    for e in actions:
+        local = datetime.fromtimestamp(e["at"], TZ)
+        hours[local.hour] += 1
+        weekdays[local.weekday()] += 1
+        if e["trips"] is not None or e["result"] == "unavailable":
+            responses[local.hour][e["result"]] += 1
+
+    def bar(value, counts):
+        return "▰" * max(1, round(8 * value / max(counts.values()))) if value else "·"
+
+    lines = ["Действия по дням недели · сумма за период"]
+    for i, name in enumerate("Пн Вт Ср Чт Пт Сб Вс".split()):
+        lines.append(f"{name} {bar(weekdays[i], weekdays)} {weekdays[i]}")
+    lines += ["", "Ижевск · час и действия", "Справа — запросы / пусто / сбой источника / резерв"]
+    for hour in range(24):
+        r = responses[hour]
+        lines.append(f"{hour:02} {bar(hours[hour], hours)} {hours[hour]} · "
+                     f"{sum(r.values())} / {r['empty']} / {r['unavailable']} / {r['fallback']}")
+    return lines
+
+
+def subscription_funnel(groups):
+    counts = Counter()
+    for group in groups:
+        stage = 0
+        remind = False
+        for e in group:
+            action = e["action"]
+            if action in ("on_sub_back", "on_sub_delete", "cmd_new", "cmd_favorites", "cmd_start"):
+                stage = 0
+            if e["result"] in ("error", "stale", "invalid") and not e["saved"]:
+                continue
+            if action in ("on_sub_ask", "on_sub_edit"):
+                if action == "on_sub_ask" or not stage:
+                    counts["open"] += 1
+                stage = 1
+            elif stage == 1 and action == "on_sub_mode" and e["choice"]:
+                counts["mode"] += 1
+                remind = e["choice"] == "remind"
+                stage = 2
+            elif stage == 2 and action == "on_sub_days" and e["choice"]:
+                counts["days"] += 1
+                counts["remind"] += remind
+                stage = 3 if remind else 4
+            elif stage == 3 and action == "on_sub_lead" and e["choice"]:
+                counts["lead"] += 1
+                stage = 4
+            elif stage == 4 and e["saved"] == "subscription":
+                counts["saved"] += 1
+                stage = 0
+    return ["В одной сессии, включая редактирование",
+            f"Открыли подписку — {counts['open']}", f"Выбрали режим — {counts['mode']}",
+            f"Выбрали дни — {counts['days']}",
+            f"Задали за сколько напомнить — {counts['lead']} из {counts['remind']} для напоминаний",
+            f"Сохранили — {counts['saved']} · {percent(counts['saved'], counts['open'])}"]
