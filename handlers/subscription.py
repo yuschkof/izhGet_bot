@@ -1,6 +1,6 @@
 import re
 from aiogram import Router, F
-from aiogram.types import CallbackQuery, Message, InputRichMessage
+from aiogram.types import CallbackQuery, Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
@@ -8,9 +8,10 @@ import db.db as db
 import metrics
 from handlers.refresh import edit_if_changed
 import keyboards.keyboards as kb
+from keyboards import schedule
 import reminders
 from keyboards.keyboards import SubCallback
-from request import get_result, parser
+from request import Schedule, get_result, parser
 
 router = Router()
 
@@ -45,13 +46,14 @@ async def _show_favorite(call: CallbackQuery, user_id: int, fav_id: int):
         return
     _, route, snt, dsnt, timeint, _ = target
     await call.message.edit_text("⏳ Загружаю расписание...", reply_markup=None)
-    text_result = await get_result(timeint=timeint, snt=snt, dsnt=dsnt, route=route)
-    markup = kb.get_delete_kb(fav_id, db.get_subscription(user_id, fav_id), db.is_pinned(user_id, fav_id))
+    text_result = await get_result(timeint=timeint, snt=snt, dsnt=dsnt, route=route, structured=call.message.chat.type == "private")
+    markup = kb.get_delete_kb(fav_id, db.get_subscription(user_id, fav_id), db.is_pinned(user_id, fav_id),
+                              compact=isinstance(text_result, Schedule))
     # Расписание содержит <table> — его понимает только rich_message
     await call.bot.edit_message_text(
         chat_id=call.message.chat.id,
         message_id=call.message.message_id,
-        rich_message=InputRichMessage(html=text_result),
+        rich_message=schedule.timetable(text_result, (route, snt, dsnt, timeint)), parse_mode=None,
         reply_markup=markup
     )
 

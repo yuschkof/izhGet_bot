@@ -1,15 +1,15 @@
 import re
 
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, InputRichMessage
+from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 import keyboards.keyboards as kb
-from keyboards import rich_search
+from keyboards import rich_search, schedule
 from keyboards.keyboards import TransportCallback, FavCallback
-from request import get_result, parser
+from request import Schedule, get_result, parser
 import db.db as db
 import metrics
 from handlers.refresh import edit_if_changed, refresh
@@ -183,27 +183,18 @@ async def on_end_selected(call: CallbackQuery, callback_data: TransportCallback,
 
     await call.message.edit_text("⏳ Получаю расписание...", reply_markup=None)
     
-    text_result = await get_result(
-        timeint=data['timeint'],
-        snt=data['snt'],
-        dsnt=dsnt,
-        route=data['route']
-    )
-    
-    # Кнопка добавления в избранное
-    markup = kb.get_after_result_kb(data['route'], data['snt'], dsnt, data['timeint'])
-    
-    await call.message.bot.edit_message_text(
-        chat_id=call.message.chat.id,
-        message_id=call.message.message_id,
-        rich_message=InputRichMessage(html=text_result),
-        reply_markup=markup
+    trip = (data["route"], data["snt"], dsnt, data["timeint"])
+    result = await get_result(route=trip[0], snt=trip[1], dsnt=trip[2], timeint=trip[3],
+                              structured=call.message.chat.type == "private")
+    await call.message.edit_text(
+        rich_message=schedule.timetable(result, trip), parse_mode=None,
+        reply_markup=schedule.actions(call.from_user.id, trip, compact=isinstance(result, Schedule))
     )
     await state.clear()
 
+
 async def _show_trip(call, route, snt, dsnt, timeint):
-    markup = kb.get_after_result_kb(route, snt, dsnt, timeint)
-    await refresh(call, route, snt, dsnt, timeint, markup)
+    await refresh(call, route, snt, dsnt, timeint, interactive=call.message.chat.type == "private")
 
 
 async def _trip(call, data):
@@ -233,6 +224,20 @@ async def on_reverse(call: CallbackQuery, callback_data: FavCallback):
     if trip:
         route, snt, dsnt, minutes = trip
         await _show_trip(call, route, dsnt, snt, minutes)
+
+
+@router.callback_query(FavCallback.filter(F.action.in_({"expand", "collapse"})), F.message.chat.type == "private")
+async def toggle_intervals(call: CallbackQuery, callback_data: FavCallback):
+    trip = await _trip(call, callback_data.id)
+    if not trip:
+        return
+    if not schedule.has_controls(call.message):
+        await call.answer("Откройте расписание заново через /new")
+        return
+    await call.answer()
+    screen = schedule.toggle_intervals(call.message, trip, callback_data.action == "expand")
+    await edit_if_changed(call.message.edit_text(
+        rich_message=screen, parse_mode=None, reply_markup=call.message.reply_markup))
 
 
 @router.callback_query(FavCallback.filter(F.action == "interval"))
@@ -290,7 +295,7 @@ async def on_add_favorite(call: CallbackQuery, callback_data: FavCallback):
         if fav_id is not None:
             metrics.mark(saved="favorite")
             # Получаем клавиатуру управления по ID
-            markup = kb.get_delete_kb(fav_id)
+            markup = kb.get_delete_kb(fav_id, compact=schedule.has_controls(call.message))
             
             # Меняем только кнопки! Текст расписания не трогаем.
             await call.message.edit_reply_markup(reply_markup=markup)

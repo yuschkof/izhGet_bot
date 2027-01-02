@@ -5,6 +5,7 @@ import logging
 import aiohttp
 import pytz
 from datetime import datetime
+from dataclasses import dataclass
 from lxml import etree
 import db.db as db
 import metrics
@@ -65,6 +66,22 @@ def parse_departures(response_text: str) -> list[Departure] | None:
     if root.find(NO_TRIPS_XPATH) is not None:
         return []
     return _departures_from_root(root)
+
+
+@dataclass(frozen=True)
+class Schedule:
+    heading: str
+    trips: list[Departure]
+    warning: str = ""
+    notice: str = TIMETABLE_NOTICE
+
+
+def _schedule(text, trips, warning=""):
+    # В блоки Telegram передаём текст без разметки стороннего сайта.
+    prefix = re.split(r"<table\b", text, 1, flags=re.I)[0].strip()
+    header = etree.fromstring(prefix, etree.HTMLParser()) if prefix and trips else None
+    heading = " ".join(_cell_text(header).split()) if header is not None else ""
+    return Schedule(heading, trips, warning)
 
 
 def _render_timetable(response_text: str, departures: list[Departure], banner: str | None = None) -> str:
@@ -187,7 +204,7 @@ class TimetableParser:
             logger.exception("Ошибка парсинга расписания")
             return "🚫 Не удалось разобрать ответ сайта ИжГЭТ. Попробуйте позже."
 
-    def _fallback_timetable(self, key: tuple) -> str | None:
+    def _fallback_timetable(self, key: tuple, *, structured=False):
         """Последнее удачное расписание за сегодня без ушедших рейсов. None — показать нечего."""
         saved = self._last_timetable.get(key)
         if not saved:
@@ -204,9 +221,11 @@ class TimetableParser:
         banner = (f"Сайт ИжГЭТ не отвечает — показываю расписание, полученное в "
                   f"{fetched_at.strftime('%H:%M')}. Ушедшие рейсы убраны.")
         metrics.mark(result="fallback", trips=len(upcoming))
+        if structured:
+            return _schedule(response_text, upcoming, banner)
         return _render_timetable(response_text, upcoming, banner)
 
-    async def get_timetable(self, route: str, stn: str, dstn: str, timeint: str, *, keep_previous=False):
+    async def get_timetable(self, route: str, stn: str, dstn: str, timeint: str, *, keep_previous=False, structured=False):
         current_dt = self._get_current_datetime()
 
         try:
@@ -236,13 +255,15 @@ class TimetableParser:
                 self._last_timetable = {k: v for k, v in self._last_timetable.items()
                                         if v[0].date() == now.date()}
             self._last_timetable[key] = (now, html)
+            if structured:
+                return _schedule(html, departures)
             return self._parse_response_table(html)
 
         if html is not None:
             metrics.mark(site_error="ParseTimetable")
         if keep_previous:
             return None
-        fallback = self._fallback_timetable(key)
+        fallback = self._fallback_timetable(key, structured=structured)
         if fallback:
             return fallback
         if html is not None:
@@ -334,5 +355,5 @@ class TimetableParser:
 parser = TimetableParser()
 
 
-async def get_result(timeint, snt, dsnt, route):
-    return await parser.get_timetable(route, snt, dsnt, timeint)
+async def get_result(timeint, snt, dsnt, route, *, structured=False):
+    return await parser.get_timetable(route, snt, dsnt, timeint, structured=structured)

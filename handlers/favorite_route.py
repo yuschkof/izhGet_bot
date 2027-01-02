@@ -9,8 +9,9 @@ from aiogram.fsm.state import State, StatesGroup
 import db.db as db
 import metrics
 import keyboards.keyboards as kb
+from keyboards import schedule
 from keyboards.keyboards import FavCallback
-from request import get_result
+from request import Schedule, get_result
 
 router = Router()
 # Отдельный роутер для кнопок внизу: в main.py он стоит раньше common (иначе нажатие
@@ -39,20 +40,20 @@ def _pinned_kb(user_id):
     return kb.get_pinned_kb(db.get_pinned_favorites(user_id))
 
 
-def _route_kb(user_id, fav_id):
+def _route_kb(user_id, fav_id, *, compact=False):
     """Кнопки под расписанием избранного маршрута."""
-    return kb.get_delete_kb(fav_id, db.get_subscription(user_id, fav_id), db.is_pinned(user_id, fav_id))
+    return kb.get_delete_kb(fav_id, db.get_subscription(user_id, fav_id), db.is_pinned(user_id, fav_id), compact=compact)
 
 
 async def _show_route(bot, chat_id, message_id, user_id, fav):
     """Загружает расписание и подставляет его в сообщение message_id."""
     fav_id, route, snt, dsnt, timeint, _ = fav
-    text_result = await get_result(timeint=timeint, snt=snt, dsnt=dsnt, route=route)
+    text_result = await get_result(timeint=timeint, snt=snt, dsnt=dsnt, route=route, structured=chat_id == user_id)
     await bot.edit_message_text(
         chat_id=chat_id,
         message_id=message_id,
-        rich_message=InputRichMessage(html=text_result),
-        reply_markup=_route_kb(user_id, fav_id)
+        rich_message=schedule.timetable(text_result, (route, snt, dsnt, timeint)), parse_mode=None,
+        reply_markup=_route_kb(user_id, fav_id, compact=isinstance(text_result, Schedule))
     )
 
 
@@ -140,7 +141,7 @@ async def on_pin(call: CallbackQuery, callback_data: FavCallback):
 
     db.set_pinned(user_id, fav_id, True)
     await call.answer()
-    await call.message.edit_reply_markup(reply_markup=_route_kb(user_id, fav_id))
+    await call.message.edit_reply_markup(reply_markup=_route_kb(user_id, fav_id, compact=schedule.has_controls(call.message)))
     # Reply-клавиатуру можно поставить только новым сообщением
     await call.message.answer(
         f"📌 «{html.escape(name)}» закреплён внизу — жми кнопку, чтобы сразу открыть расписание.",
@@ -163,7 +164,7 @@ async def on_unpin(call: CallbackQuery, callback_data: FavCallback):
         await call.answer("Маршрут уже откреплён")
         return
     await call.answer()
-    await call.message.edit_reply_markup(reply_markup=_route_kb(user_id, fav_id))
+    await call.message.edit_reply_markup(reply_markup=_route_kb(user_id, fav_id, compact=schedule.has_controls(call.message)))
     name = kb.pinned_button_text(fav[1], fav[5])
     await call.message.answer(f"📍 «{html.escape(name)}» откреплён.", reply_markup=_pinned_kb(user_id))
 

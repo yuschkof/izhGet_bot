@@ -339,8 +339,11 @@ async def test_favorite_interval_back_and_empty_reverse(dp, tmp_db, fixture_html
     assert "📍 Открепить" in button_texts(calls[-1].markup)
     post.assert_not_called()
     await dp.feed_update(bot, callback_update(user, f"fav:reverse:{fav}"))
-    assert "Нет рейсов" in calls[-2].text
-    assert calls[-2].markup.inline_keyboard[0][1].callback_data == "fav:reverse:0_900_1900_30"
+    blocks = calls[-2].rich.blocks
+    assert blocks[1].text[2].button.callback_data == "fav:reverse:0_900_1900_30"
+    empty = next(b.text for b in blocks if isinstance(getattr(b, "text", None), list)
+                 and b.text[0] == "Нет рейсов за выбранное время.")
+    assert empty[-1].button.callback_data == "fav:change:0_900_1900_60"
     assert not db.recent_routes(user)
     assert db.get_favorite(user, fav)[1:5] == ("0", "1900", "900", "30")
     assert db.get_subscription(user, fav)[3:5] == ("07:00", 1)
@@ -377,3 +380,41 @@ async def test_retry_stations_keeps_interval(dp, tmp_db, monkeypatch):
     await dp.feed_update(bot, callback_update(user, retry.button.callback_data))
     assert "Центр" in button_texts(calls[-1].markup)
     assert [c.kwargs["route"] for c in fetch.call_args_list] == ["10"] * 3
+
+
+async def test_rich_schedule_controls(dp, tmp_db, fixture_html, monkeypatch):
+    from aiogram.types import RichMessage
+
+    user = 450
+    bot, calls = make_bot()
+    post = AsyncMock(return_value=fixture_html("timetable_trips.html"))
+    monkeypatch.setattr(parser, "_post", post)
+    fav = db.add_favorite_route(user, "1", "1900", "900", "30", "Дом")
+    db.add_subscription(user, fav, "07:00")
+    await dp.feed_update(bot, callback_update(user, "fav:refresh:1_1900_900_30"))
+    screen = calls[-2]
+    assert any("07:00" in label for label in button_texts(screen.markup))
+    assert all("Обратно" not in label for label in button_texts(screen.markup))
+    assert "Аграрный университет" in screen.rich.blocks[0].text
+    table = next(b for b in screen.rich.blocks if b.type == "table")
+    assert [cell.text for cell in table.cells[1]] == ["1", "08:07", "08:27"]
+    assert len(table.cells) == 7
+    for action in ("expand", "collapse", "expand"):
+        data = screen.rich.blocks[1].text[0].button.callback_data
+        assert data == f"fav:{action}:1_1900_900_30"
+        update = callback_update(user, data)
+        rich = RichMessage.model_validate(screen.rich.model_dump(mode="json", exclude_none=True))
+        msg = update.callback_query.message.model_copy(update={"rich_message": rich, "reply_markup": screen.markup})
+        query = update.callback_query.model_copy(update={"message": msg})
+        await dp.feed_update(bot, update.model_copy(update={"callback_query": query}))
+        screen = calls[-1]
+        assert screen.method == "EditMessageText"
+        assert any("07:00" in label for label in button_texts(screen.markup))
+        assert any(b == table for b in screen.rich.blocks)
+    assert post.await_count == 1
+    change = screen.rich.blocks[2].buttons[1].callback_data
+    await dp.feed_update(bot, callback_update(user, change))
+    assert post.call_args.args[1]["timeint"] == "60"
+    assert "60" in calls[-2].rich.blocks[1].text[4].button.callback_data
+    assert db.get_favorite(user, fav)[4] == "30"
+    assert db.get_subscription(user, fav)[3:5] == ("07:00", 1)
