@@ -305,24 +305,24 @@ async def test_private_rich_search(dp, tmp_db):
     await dp.feed_update(bot, text_update(user, "/new"))
     assert calls[-1].method == "SendRichMessage" and calls[-1].markup is None
     blocks = calls[-1].rich.blocks
-    quick = [t.button for t in blocks[1].text if not isinstance(t, str)]
-    assert [b.style for b in quick] == ["success", "success"]
-    assert [b.callback_data for b in quick + blocks[3].buttons] == ["tr:time:" + m for m in INTERVALS]
-    assert blocks[-1].buttons[0].style == "danger"
-    await dp.feed_update(bot, callback_update(user, quick[1].callback_data))
+    assert [len(row.buttons) for row in blocks[1:3]] == [3, 3]
+    choices = blocks[1].buttons + blocks[2].buttons
+    assert [b.style for b in choices] == ["success"] * 3 + ["primary"] * 3
+    assert [b.callback_data for b in choices] == ["tr:time:" + m for m in INTERVALS]
+    assert blocks[-1].text.button.style == "danger"
+    await dp.feed_update(bot, callback_update(user, choices[1].callback_data))
     assert calls[-2].method == "AnswerCallbackQuery"
     assert calls[-1].method == "EditMessageText"
     routes = calls[-1].rich.blocks
-    assert "60 мин." in routes[1].text[0]
+    assert [len(row.buttons) for row in routes[2:5]] == [4, 4, 4]
     numbers = [b for row in routes[2:5] for b in row.buttons]
-    assert all(b.style == "primary" for b in numbers)
-    assert [b.callback_data for b in numbers + [routes[-2].text[1].button]] == [
-        "tr:route:" + r for r in ROUTES]
+    assert [b.callback_data for b in numbers] == ["tr:route:" + r for r in ROUTES]
+    assert numbers[-1].text == "Все" and numbers[-1].style == "success"
     change = routes[1].text[1].button
-    assert change.style == "link"
+    assert change.text == "1 час ▾"
     await dp.feed_update(bot, callback_update(user, change.callback_data))
     assert calls[-1].rich.blocks == blocks
-    await dp.feed_update(bot, callback_update(user, blocks[-1].buttons[0].callback_data))
+    await dp.feed_update(bot, callback_update(user, blocks[-1].text.button.callback_data))
     assert calls[-3].method == "DeleteMessage"
 
 
@@ -361,3 +361,19 @@ async def test_group_does_not_read_or_update_history(dp, tmp_db, fixture_html, m
     await dp.feed_raw_update(bot, update)
     assert calls[-2].method == "EditMessageText"
     assert [r["snt"] for r in db.recent_routes(user)] == ["1900"]
+
+
+async def test_retry_stations_keeps_interval(dp, tmp_db, monkeypatch):
+    user = 351
+    bot, calls = make_bot()
+    fetch = AsyncMock(side_effect=[{}, {}, {"1900": "Центр"}])
+    monkeypatch.setattr(parser, "get_stations", fetch)
+    for data in ("tr:time:360", "tr:route:10"):
+        await dp.feed_update(bot, callback_update(user, data))
+    retry, _, back = calls[-1].rich.blocks[2].text
+    await dp.feed_update(bot, callback_update(user, back.button.callback_data))
+    assert calls[-1].rich.blocks[1].text[1].button.text == "6 часов ▾"
+    await dp.feed_update(bot, callback_update(user, "tr:route:10"))
+    await dp.feed_update(bot, callback_update(user, retry.button.callback_data))
+    assert "Центр" in button_texts(calls[-1].markup)
+    assert [c.kwargs["route"] for c in fetch.call_args_list] == ["10"] * 3

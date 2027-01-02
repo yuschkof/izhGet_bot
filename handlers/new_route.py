@@ -112,11 +112,19 @@ async def back_to_station(call: CallbackQuery, state: FSMContext):
     data = await _get_flow_data(call, state, 'route')
     if data is None:
         return
-    route = data['route']
+    await call.answer()
+    await _show_stations(call, state, data["route"])
+
+
+async def _show_stations(call, state, route):
     await call.message.edit_text("⏳ Загружаю список остановок...", reply_markup=None)
     current_dt = parser._get_current_datetime()['date']
     stations = await parser.get_stations(route=route, dt=current_dt)
     if not stations:
+        if call.message.chat.type == "private":
+            await call.message.edit_text(rich_message=rich_search.stations_unavailable(route), parse_mode=None)
+            await state.set_state(RouteOrder.waiting_for_route)
+            return
         await call.message.edit_text("🚫 Не удалось загрузить остановки. Попробуйте позже.")
         await state.clear()
         return
@@ -136,20 +144,13 @@ async def on_time_selected(call: CallbackQuery, callback_data: TransportCallback
 
 @router.callback_query(TransportCallback.filter(F.action == "route"))
 async def on_route_selected(call: CallbackQuery, callback_data: TransportCallback, state: FSMContext):
+    if not await _get_flow_data(call, state, "timeint"):
+        return
     await call.answer()
     route = callback_data.value
     metrics.transport(route)
     await state.update_data(route=route)
-    await call.message.edit_text("⏳ Загружаю список остановок...", reply_markup=None)
-    current_dt = parser._get_current_datetime()['date']
-    stations = await parser.get_stations(route=route, dt=current_dt)
-    if not stations:
-        await call.message.edit_text("🚫 Не удалось загрузить остановки. Попробуйте позже.")
-        await state.clear()
-        return
-    markup = kb.get_dynamic_stations_kb(stations, action='station')
-    await call.message.edit_text("Выберите начальную остановку:", reply_markup=markup)
-    await state.set_state(RouteOrder.waiting_for_start)
+    await _show_stations(call, state, route)
 
 
 @router.callback_query(TransportCallback.filter(F.action == "station"))

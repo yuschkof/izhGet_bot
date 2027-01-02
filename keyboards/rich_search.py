@@ -4,7 +4,7 @@ from aiogram.types import (
     InputRichMessage, RichMessageButton, RichTextButton,
 )
 
-from keyboards.keyboards import FavCallback, INTERVALS, ROUTES, TransportCallback
+from keyboards.keyboards import FavCallback, ROUTES, TransportCallback
 
 
 def _inline(text, data, style):
@@ -16,8 +16,14 @@ def _choice(action, value, text, style="primary"):
     return RichMessageButton(text=text, callback_data=data, style=style)
 
 
+_DURATIONS = {
+    "30": "30 минут", "60": "1 час", "90": "90 минут",
+    "360": "6 часов", "720": "12 часов", "1440": "24 часа",
+}
+
+
 def _cancel():
-    return RichMessageButton(text="Отменить поиск", callback_data="route_cancel", style="danger")
+    return InputRichBlockParagraph(text=_inline("Отменить поиск", "route_cancel", "danger"))
 
 
 def time_screen(recent):
@@ -32,17 +38,15 @@ def time_screen(recent):
             ]))
         blocks.append(InputRichBlockParagraph(text=_inline("Очистить историю", "clear_recent", "link")))
     blocks.append(InputRichBlockSectionHeading(text="Поиск рейсов", size=3))
-    blocks.append(InputRichBlockParagraph(text=[
-        "На ближайшие ",
-        RichTextButton(button=_choice("time", "30", "30 минут", "success")),
-        " или ",
-        RichTextButton(button=_choice("time", "60", "час", "success")),
-    ]))
-    blocks.append(InputRichBlockParagraph(text="На более долгий срок"))
-    blocks.append(InputRichBlockButtons(buttons=[
-        _choice("time", value, text) for value, text in INTERVALS.items() if value not in ("30", "60")
-    ]))
-    blocks.append(InputRichBlockButtons(buttons=[_cancel()]))
+    choices = [
+        _choice("time", value, label, "success" if int(value) <= 90 else "primary")
+        for value, label in _DURATIONS.items()
+    ]
+    blocks.extend([
+        InputRichBlockButtons(buttons=choices[:3]),
+        InputRichBlockButtons(buttons=choices[3:]),
+        _cancel(),
+    ])
     return InputRichMessage(blocks=blocks)
 
 
@@ -50,14 +54,27 @@ def route_screen(minutes):
     blocks = [
         InputRichBlockSectionHeading(text="Выбери маршрут", size=3),
         InputRichBlockParagraph(text=[
-            f"Интервал {INTERVALS[minutes]}  ", _inline("Изменить", "route_back_time", "link"),
+            "Показать рейсы на ", _inline(_DURATIONS[minutes] + " ▾", "route_back_time", "success"),
         ]),
     ]
-    choices = [_choice("route", value, value) for value in ROUTES if value != "0"]
+    choices = [
+        _choice("route", value, value) if value != "0" else _choice("route", "0", "Все", "success")
+        for value in ROUTES
+    ]
     for i in range(0, len(choices), 4):
         blocks.append(InputRichBlockButtons(buttons=choices[i:i + 4]))
-    blocks.append(InputRichBlockParagraph(text=[
-        "Подойдёт любой? ", RichTextButton(button=_choice("route", "0", "Все маршруты", "success")),
-    ]))
-    blocks.append(InputRichBlockButtons(buttons=[_cancel()]))
+    blocks.append(_cancel())
     return InputRichMessage(blocks=blocks)
+
+
+def stations_unavailable(route):
+    name = f"Маршрут №{route}" if route != "0" else "Все маршруты"
+    return InputRichMessage(blocks=[
+        InputRichBlockSectionHeading(text=name, size=3),
+        InputRichBlockParagraph(text="Не удалось загрузить остановки ИжГЭТ."),
+        InputRichBlockParagraph(text=[
+            RichTextButton(button=_choice("route", route, "Повторить")),
+            "  ", _inline("Другой маршрут", "route_back_route", "link"),
+        ]),
+        _cancel(),
+    ])
