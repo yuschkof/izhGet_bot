@@ -7,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 import keyboards.keyboards as kb
+from keyboards import rich_search
 from keyboards.keyboards import TransportCallback, FavCallback
 from request import get_result, parser
 import db.db as db
@@ -35,20 +36,27 @@ async def _get_flow_data(call: CallbackQuery, state: FSMContext, *keys):
     ), result="stale")
     return None
 
-def _start_screen(chat, user_id):
-    recent = db.recent_routes(user_id) if chat.type == "private" else []
-    text = "Показать рейсы в ближайшие?"
-    if recent:
-        text = "Выберите недавний маршрут или интервал для нового поиска."
-    return text, kb.get_time_keyboard(recent)
+async def _show_time(message, user_id, state, *, edit=False):
+    if message.chat.type == "private":
+        screen = rich_search.time_screen(db.recent_routes(user_id))
+        if edit:
+            await edit_if_changed(message.edit_text(rich_message=screen, parse_mode=None))
+        else:
+            await message.bot.send_rich_message(chat_id=message.chat.id, rich_message=screen)
+    else:
+        text = "Показать рейсы в ближайшие?"
+        if edit:
+            await edit_if_changed(message.edit_text(text, reply_markup=kb.get_time_keyboard()))
+        else:
+            await message.answer(text, reply_markup=kb.get_time_keyboard())
+    await state.set_state(RouteOrder.waiting_for_time)
 
 
 @router.message(Command("new"))
 async def cmd_new(message: Message, state: FSMContext):
     await state.clear()
-    text, markup = _start_screen(message.chat, message.from_user.id)
-    await message.answer(text, reply_markup=markup)
-    await state.set_state(RouteOrder.waiting_for_time)
+    await _show_time(message, message.from_user.id, state)
+
 
 @router.callback_query(F.data == "route_cancel")
 async def cancel_route_flow(call: CallbackQuery, state: FSMContext):
@@ -59,15 +67,15 @@ async def cancel_route_flow(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "route_back_time")
 async def back_to_time(call: CallbackQuery, state: FSMContext):
-    text, markup = _start_screen(call.message.chat, call.from_user.id)
-    await edit_if_changed(call.message.edit_text(text, reply_markup=markup))
-    await state.set_state(RouteOrder.waiting_for_time)
+    await call.answer()
+    await _show_time(call.message, call.from_user.id, state, edit=True)
+
 
 @router.callback_query(F.data == "clear_recent", F.message.chat.type == "private")
 async def clear_recent(call: CallbackQuery, state: FSMContext):
     db.clear_recent(call.from_user.id)
     await call.answer("Недавние маршруты удалены")
-    await back_to_time(call, state)
+    await _show_time(call.message, call.from_user.id, state, edit=True)
 
 
 @router.callback_query(FavCallback.filter(F.action == "recent"), F.message.chat.type == "private")
@@ -79,13 +87,25 @@ async def on_recent(call: CallbackQuery, callback_data: FavCallback, state: FSMC
             return
     metrics.mark(result="stale")
     await call.answer("Список изменился. Выберите маршрут ещё раз.")
-    await back_to_time(call, state)
+    await _show_time(call.message, call.from_user.id, state, edit=True)
+
+
+async def _show_routes(call, state, minutes):
+    await call.answer()
+    if call.message.chat.type == "private":
+        await edit_if_changed(call.message.edit_text(
+            rich_message=rich_search.route_screen(minutes), parse_mode=None))
+    else:
+        await call.message.edit_text("Выберите маршрут:", reply_markup=kb.get_routes_keyboard())
+    await state.set_state(RouteOrder.waiting_for_route)
 
 
 @router.callback_query(F.data == "route_back_route")
 async def back_to_route(call: CallbackQuery, state: FSMContext):
-    await call.message.edit_text("Выберите маршрут:", reply_markup=kb.get_routes_keyboard())
-    await state.set_state(RouteOrder.waiting_for_route)
+    data = await _get_flow_data(call, state, "timeint")
+    if data:
+        await _show_routes(call, state, data["timeint"])
+
 
 @router.callback_query(F.data == "route_back_station")
 async def back_to_station(call: CallbackQuery, state: FSMContext):
@@ -106,13 +126,17 @@ async def back_to_station(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(TransportCallback.filter(F.action == "time"))
 async def on_time_selected(call: CallbackQuery, callback_data: TransportCallback, state: FSMContext):
+    if callback_data.value not in kb.INTERVALS:
+        await call.answer("Выберите интервал заново через /new")
+        return
     metrics.transport(minutes=callback_data.value)
     await state.update_data(timeint=callback_data.value)
-    await call.message.edit_text("Выберите маршрут:", reply_markup=kb.get_routes_keyboard())
-    await state.set_state(RouteOrder.waiting_for_route)
+    await _show_routes(call, state, callback_data.value)
+
 
 @router.callback_query(TransportCallback.filter(F.action == "route"))
 async def on_route_selected(call: CallbackQuery, callback_data: TransportCallback, state: FSMContext):
+    await call.answer()
     route = callback_data.value
     metrics.transport(route)
     await state.update_data(route=route)

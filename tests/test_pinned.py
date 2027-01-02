@@ -275,9 +275,10 @@ async def test_recent_reverse_and_interval(dp, tmp_db, fixture_html, monkeypatch
         db.remember_route(user, route, 1900, 900, 30)
     db.remember_route(user, 1, 1900, 900, 60)
     await dp.feed_update(bot, text_update(user, "/new"))
-    buttons = calls[-1].markup.inline_keyboard
-    assert [row[0].text for row in buttons[:3]] == [f"🕘 №{n} · Вуз → Линия" for n in (1, 3, 2)]
-    recent = buttons[0][0].callback_data
+    rows = calls[-1].rich.blocks[1:4]
+    assert [row.text[0].button.text for row in rows] == ["№1", "№3", "№2"]
+    assert all("Вуз → Линия" in row.text[1] for row in rows)
+    recent = rows[0].text[0].button.callback_data
     await dp.feed_update(bot, callback_update(311, recent))
     post.assert_not_called()
     await dp.feed_update(bot, callback_update(user, recent))
@@ -293,7 +294,36 @@ async def test_recent_reverse_and_interval(dp, tmp_db, fixture_html, monkeypatch
         ("900", "90"), ("1900", "60"), ("1900", "30")]
     await dp.feed_update(bot, callback_update(user, "clear_recent"))
     assert not db.recent_routes(user)
-    assert len(button_texts(calls[-1].markup)) == 7
+    assert calls[-1].rich.blocks[0].text == "Поиск рейсов"
+
+
+async def test_private_rich_search(dp, tmp_db):
+    from keyboards.keyboards import INTERVALS, ROUTES
+
+    user = 314
+    bot, calls = make_bot()
+    await dp.feed_update(bot, text_update(user, "/new"))
+    assert calls[-1].method == "SendRichMessage" and calls[-1].markup is None
+    blocks = calls[-1].rich.blocks
+    quick = [t.button for t in blocks[1].text if not isinstance(t, str)]
+    assert [b.style for b in quick] == ["success", "success"]
+    assert [b.callback_data for b in quick + blocks[3].buttons] == ["tr:time:" + m for m in INTERVALS]
+    assert blocks[-1].buttons[0].style == "danger"
+    await dp.feed_update(bot, callback_update(user, quick[1].callback_data))
+    assert calls[-2].method == "AnswerCallbackQuery"
+    assert calls[-1].method == "EditMessageText"
+    routes = calls[-1].rich.blocks
+    assert "60 мин." in routes[1].text[0]
+    numbers = [b for row in routes[2:5] for b in row.buttons]
+    assert all(b.style == "primary" for b in numbers)
+    assert [b.callback_data for b in numbers + [routes[-2].text[1].button]] == [
+        "tr:route:" + r for r in ROUTES]
+    change = routes[1].text[1].button
+    assert change.style == "link"
+    await dp.feed_update(bot, callback_update(user, change.callback_data))
+    assert calls[-1].rich.blocks == blocks
+    await dp.feed_update(bot, callback_update(user, blocks[-1].buttons[0].callback_data))
+    assert calls[-3].method == "DeleteMessage"
 
 
 async def test_favorite_interval_back_and_empty_reverse(dp, tmp_db, fixture_html, monkeypatch):

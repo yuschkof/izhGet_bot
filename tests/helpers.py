@@ -12,6 +12,7 @@ class Call(NamedTuple):
     chat_id: int | None
     text: str | None
     markup: object
+    rich: object = None
 
 
 class FakeSession(BaseSession):
@@ -28,6 +29,7 @@ class FakeSession(BaseSession):
             getattr(method, "chat_id", None),
             getattr(method, "text", None) or (rich.html if rich else None),
             getattr(method, "reply_markup", None),
+            rich,
         ))
         returning = method.__returning__
         if returning is Message:

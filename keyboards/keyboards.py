@@ -82,11 +82,13 @@ def get_time_keyboard(recent=()):
     return builder.as_markup()
 
 
+ROUTES = ['1', '2', '3', '4', '5', '7', '8', '9', '10', '11', '12', '0']
+
+
 def get_routes_keyboard():
     builder = InlineKeyboardBuilder()
     # Правильная (числовая) сортировка маршрутов:
-    routes = ['1', '2', '3', '4', '5', '7', '8', '9', '10', '11', '12', '0']
-    for r in routes:
+    for r in ROUTES:
         text = "Все" if r == '0' else r
         builder.button(text=text, callback_data=TransportCallback(action='route', value=r))
     builder.adjust(4)
